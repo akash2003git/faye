@@ -327,6 +327,32 @@ pub(super) const ROOMY: u64 = 2 << 30;
 
 /// So many turns a state stays at least after a draw wanted it.
 pub(crate) const STAYS: u32 = 60;
+/// Under `FAYE_PSO_FLOOR > 0`, drawn gameplay PSOs stay resident for at least 1,800 turns (60 s at 30 FPS)
+/// so low-RAM standby dips evict never-drawn speculative preloads first instead of thrashing combat PSOs.
+const DRAWN_STAYS: u32 = 1800;
+const PSO_FLOOR_DEFAULT: usize = 5120;
+
+fn parse_pso_floor(val: Option<&str>) -> Option<usize> {
+    val?.trim().parse::<usize>().ok()
+}
+
+fn pso_floor_for(override_val: Option<usize>) -> Option<usize> {
+    match override_val {
+        Some(0) => None,
+        Some(n) => Some(n.max(KEPT)),
+        None => Some(PSO_FLOOR_DEFAULT),
+    }
+}
+
+fn pso_floor() -> Option<usize> {
+    static FLOOR: OnceLock<Option<usize>> = OnceLock::new();
+    *FLOOR.get_or_init(|| pso_floor_for(parse_pso_floor(std::env::var("FAYE_PSO_FLOOR").ok().as_deref())))
+}
+
+fn low_ram_cap(most: usize, free_ram: u64, floor: Option<usize>) -> usize {
+    let target = floor.unwrap_or(KEPT).min(most);
+    if (1..ROOMY / 2).contains(&free_ram) { target } else { most }
+}
 
 /// One switch for the recorder's program cache and re-requests of known PSOs.
 pub(super) fn cache_opt() -> bool {
@@ -1029,13 +1055,19 @@ impl Pipelines {
             drop(free);
         }
         let count = lock(&s.there).len();
-        let most = if count > KEPT.min(self.most) && (1..ROOMY / 2).contains(&memory_free()) { KEPT.min(self.most) } else { self.most };
+        let floor = pso_floor();
+        let most = if count > floor.unwrap_or(KEPT).min(self.most) {
+            low_ram_cap(self.most, memory_free(), floor)
+        } else {
+            self.most
+        };
         if count <= most || now <= STAYS || ALL_STAY.load(Ordering::Relaxed) {
             return now;
         }
         // (Some more than need be, or every new one would bring the next look at all of them.)
         let over = (count - most + most / 16).min(AT_A_TIME);
         let until = now - STAYS;
+        let drawn_until = if floor.is_some() { now.saturating_sub(DRAWN_STAYS) } else { until };
         let mut there = std::mem::take(&mut *lock(&s.there));
         let mut idle: Vec<(u32, usize)> = there
             .iter()
@@ -1047,7 +1079,13 @@ impl Pipelines {
                 let key = if last == 0 { usize::MAX - i } else { i };
                 (last, key)
             })
-            .filter(|&(last, _)| last <= until && (last == 0 || !self.drawn))
+            .filter(|&(last, _)| {
+                if last == 0 {
+                    true
+                } else {
+                    !self.drawn && last <= drawn_until
+                }
+            })
             .collect();
         let (mut went, states): (Vec<usize>, Vec<_>) = oldest(&mut idle, over)
             .iter()
@@ -4340,5 +4378,21 @@ pub(crate) mod tests {
             make(&device, &pack, some, &mut went);
         }
         went.print(began);
+    }
+
+    #[test]
+    fn faye_pso_floor_prevents_low_ram_thrash_and_respects_kill_switch() {
+        // Default floor is 5120 (prevents 8192 -> 4096 combat eviction cliff on 16 GB RAM).
+        assert_eq!(pso_floor_for(None), Some(PSO_FLOOR_DEFAULT));
+        assert_eq!(low_ram_cap(8192, 512 << 20, Some(5120)), 5120);
+        // Plenty of free RAM keeps full 8192 cap.
+        assert_eq!(low_ram_cap(8192, 2 << 30, Some(5120)), 8192);
+        // Kill-switch FAYE_PSO_FLOOR=0 reverts to stock KEPT (4096).
+        assert_eq!(pso_floor_for(Some(0)), None);
+        assert_eq!(low_ram_cap(8192, 512 << 20, None), KEPT);
+        // Custom override clamps at least KEPT and at most self.most.
+        assert_eq!(pso_floor_for(Some(2048)), Some(KEPT));
+        assert_eq!(low_ram_cap(8192, 512 << 20, pso_floor_for(Some(6144))), 6144);
+        assert_eq!(low_ram_cap(4096, 512 << 20, Some(5120)), 4096);
     }
 }
