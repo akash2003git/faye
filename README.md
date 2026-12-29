@@ -40,15 +40,16 @@ At **higher (uncut) visual parity**, Faye 4A beat Tuned Tequila `v0.8.2` by **`+
 ### 1. Prerequisites
 - **Legal Xbox `v1.0.2.1` game files** (`game_scarlett_master.exe` + game archives). Faye does not include or distribute game files.
 - **Windows 10/11 x64** with an **AVX2** CPU (`x86-64-v3`), **16 GB+ RAM** (with a Windows pagefile of at least 32–64 GB recommended on 16 GB systems), and an **NVIDIA RTX 20/30-series GPU** with **Resizable BAR enabled** in BIOS.
-- **Proprietary DLLs (not redistributed in this repository):**
-  - **DLSS (Required for DLSS Quality K):** Copy `nvngx_dlss.dll` into `dlss\nvngx_dlss.dll` (next to `tequila.exe`).
-  - **Optional REBLUR (`-Denoiser reblur`):** Copy `Prosecco-Reblur.dll` (SHA-256 `8a9fe4eae4cec062c4c78e6753f6f9977c1c039c3268b0cb2f380bceafb3bb49`) into `native\Prosecco-Reblur.dll`.
+- **Proprietary Runtimes (one-click official downloader built into `Faye.cmd`):**
+  - Open the **Runtimes** tab in `Faye.cmd` and click **`Download Required Runtimes`** to fetch and SHA-256-verify **Direct3D 12 Agility SDK 1.620.2** and **NVIDIA DLSS 310.9.16** directly from Microsoft NuGet and NVIDIA GitHub (zero manual DLL hunting).
+  - Optional runtimes (**DLSS Ray Reconstruction**, **AMD FidelityFX 2.4.0**, **NVIDIA Streamline 2.14.16**, and a link + SHA-256 check for **`Prosecco-Reblur.dll`**) are available in the same tab.
 
 ### 2. Launch via Native GUI (`Faye.cmd`)
 1. Double-click **`Faye.cmd`**.
-2. Click **`Browse...`** and select your Xbox `v1.0.2.1` game folder (containing `game_scarlett_master.exe`).
-3. On first run, click **`Precompile Shaders`** to build `native\render.pack` and warm PSOs.
-4. Click **`Play`** (settings are saved automatically to local `faye.ini`).
+2. **Runtimes tab:** Click **`Download Required Runtimes`** if any required runtime is missing.
+3. **Launch & Settings tab:** Click **`Browse...`** to select your Xbox `v1.0.2.1` game folder (containing `game_scarlett_master.exe`). Faye's **Xbox Series S 1:1 Parity** defaults are built in — only changes you make in the launcher or in-game (`F10`) override them, and **`Reset Defaults`** (in the launcher or `Space`/`F` in `F10`) restores them cleanly at any time.
+4. **Health Check tab:** Verify all required checks are green (or click **`Copy Sanitized Report`** for troubleshooting).
+5. On first run, click **`Precompile Shaders`** to build `native\render.pack` and warm PSOs, then click **`Play`**!
 
 ### 3. Launch via CLI (`scripts\faye.ps1`)
 ```powershell
