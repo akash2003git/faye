@@ -36,3 +36,9 @@ node_modules/
 /storage/
 
 /launcher/.xwin-cache/
+
+# Local developer handoff notes and persisted user launcher settings.
+/ARCHITECT_NOTES.md
+/DEV_HANDOFF.md
+/faye.ini
+/dist/faye/faye.ini

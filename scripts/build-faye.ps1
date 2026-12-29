@@ -1,32 +1,33 @@
-<#
+﻿<#
 .SYNOPSIS
-Builds Faye (GTA VI PC Native port for i7-11800H + RTX 3060 Laptop 6 GB) without Tauri, Node, pnpm, or NSIS.
+Builds Faye v0.1.0 (GTA VI PC Native — 6 GB RTX 20/30 Edition) without Tauri, Node, pnpm, or NSIS.
 .DESCRIPTION
 Builds the native workspace (`native/`: `tequila_native.dll` and `tequila-native.exe`) and the root CLI
-(`apps/larp`: `tequila.exe` with `--features native-pack`), tuned for Intel Tiger Lake-H (`-C target-cpu=tigerlake`,
-with automatic fallback to `x86-64-v3`).
+(`apps/larp`: `tequila.exe` with `--features native-pack`), targeting portable `x86-64-v3` (AVX2 + FMA)
+by default (pass `-Cpu tigerlake` or `-Cpu native` for machine-specific tuning).
 .PARAMETER Lto
 Link-time optimization mode: `thin` (default, fast iteration) or `fat` (release).
 .PARAMETER TargetDir
 Cargo output directory. Defaults to `CARGO_TARGET_DIR`, else `<repo>\target`.
 Native artifacts are built into `<TargetDir>\native`.
 .PARAMETER Cpu
-Target CPU passed to `-C target-cpu=...`. Defaults to `tigerlake` (falls back to `x86-64-v3` if unsupported).
+Target CPU passed to `-C target-cpu=...`. Defaults to `x86-64-v3` (portable AVX2 + FMA).
 .PARAMETER D3D12Core
 Path to Agility SDK `1.620.2` `D3D12Core.dll`. Defaults to `TEQUILA_D3D12CORE`, then auto-discovers
 `<repo>\D3D12\D3D12Core.dll` and local sibling ports.
 .PARAMETER PipelineList
 Optional pre-collected `render.pipelines` list to bundle into `tequila.exe` (`TEQUILA_NATIVE_LIST`).
 .PARAMETER SkipCli
-Skip building the root CLI (`tequila.exe`). Useful for fast native-only iteration during Phases 1-3.
+Skip building the root CLI (`tequila.exe`). Useful for fast native-only iteration.
 .PARAMETER SkipNative
 Skip building `native/` (`tequila_native.dll` and `tequila-native.exe`).
 .PARAMETER Stage
-Copy built binaries and `D3D12Core.dll` into `<repo>\dist\faye` for direct execution.
+Copy built binaries, launcher (`Faye.cmd`, `scripts\faye*.ps1`), docs (`README.md`, `LICENSE`, `ATTRIBUTION.md`),
+`D3D12Core.dll`, and any available DLSS/REBLUR DLLs into `<repo>\dist\faye` (preserving existing `render.pack`).
 .EXAMPLE
-.\scripts\build-faye.ps1 -Lto thin
+.\scripts\build-faye.ps1 -Lto thin -Stage
 .EXAMPLE
-.\scripts\build-faye.ps1 -Lto thin -SkipCli
+.\scripts\build-faye.ps1 -Lto thin -SkipCli -Stage
 .EXAMPLE
 .\scripts\build-faye.ps1 -Lto fat -Stage
 #>
@@ -35,7 +36,7 @@ param(
     [ValidateSet('thin', 'fat')]
     [string]$Lto = 'thin',
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
-    [string]$Cpu = 'tigerlake',
+    [string]$Cpu = 'x86-64-v3',
     [string]$D3D12Core = $env:TEQUILA_D3D12CORE,
     [string]$PipelineList = $env:TEQUILA_NATIVE_LIST,
     [switch]$SkipCli,
@@ -307,11 +308,18 @@ if ($Stage) {
     $stageNative = Join-Path $stageDir 'native'
     $stageD3D12 = Join-Path $stageNative 'D3D12'
     $stageCliD3D12 = Join-Path $stageDir 'D3D12'
-    New-Item -ItemType Directory -Force -Path $stageD3D12, $stageCliD3D12 | Out-Null
+    $stageScripts = Join-Path $stageDir 'scripts'
+    New-Item -ItemType Directory -Force -Path $stageD3D12, $stageCliD3D12, $stageScripts | Out-Null
     foreach ($pair in @(
         @((Join-Path $CliOutput 'tequila.exe'), (Join-Path $stageDir 'tequila.exe')),
         @((Join-Path $NativeOutput 'tequila_native.dll'), (Join-Path $stageNative 'tequila_native.dll')),
-        @((Join-Path $NativeOutput 'tequila-native.exe'), (Join-Path $stageNative 'tequila-native.exe'))
+        @((Join-Path $NativeOutput 'tequila-native.exe'), (Join-Path $stageNative 'tequila-native.exe')),
+        @((Join-Path $RepoRoot 'Faye.cmd'), (Join-Path $stageDir 'Faye.cmd')),
+        @((Join-Path $RepoRoot 'scripts\faye.ps1'), (Join-Path $stageScripts 'faye.ps1')),
+        @((Join-Path $RepoRoot 'scripts\faye-launcher.ps1'), (Join-Path $stageScripts 'faye-launcher.ps1')),
+        @((Join-Path $RepoRoot 'README.md'), (Join-Path $stageDir 'README.md')),
+        @((Join-Path $RepoRoot 'LICENSE'), (Join-Path $stageDir 'LICENSE')),
+        @((Join-Path $RepoRoot 'ATTRIBUTION.md'), (Join-Path $stageDir 'ATTRIBUTION.md'))
     )) {
         if (Test-Path -LiteralPath $pair[0] -PathType Leaf) {
             Copy-Item -LiteralPath $pair[0] -Destination $pair[1] -Force

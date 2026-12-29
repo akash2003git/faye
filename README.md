@@ -1,16 +1,127 @@
-# FAYE
+# Faye `v0.1.0` — GTA VI PC Native (6 GB RTX 20/30 Edition)
 
-> *"See you, space cowboy."* — Custom GTA VI PC Native port built exclusively for **i7-11800H + RTX 3060 Laptop (6 GB VRAM, ReBAR ON) + 16 GB RAM**, targeting **locked 30 FPS with Xbox Series S visual parity** at `1080p SDR`.
+**Faye** is a lightweight, zero-bloat GTA VI PC Native port built on **Tequila `v0.8.2`**, engineered specifically for **6 GB VRAM NVIDIA RTX 20/30-series GPUs** and **16 GB RAM** Windows PCs running `1920×1080` SDR at **full uncut Xbox Series S visual parity** (720p→1080p DLSS Quality Preset K, Full Texture Detail, 16× AF, 100% Draw/Crowd/Traffic, Hardware RT ON, Medium Shadows & GI).
 
-## Architecture
-- **Base:** Tequila `v0.8.2` (`dc9231d5`) — **PC Native (`native/`) + CLI (`apps/larp`) only**.
-- **Stripped:** Tauri v2 / WebView2 / Node.js GUI launcher, Linux packaging, Discord RPC.
-- **Planned Cherry-Picks:**
-  - **6 GB VRAM Survival:** Prosecco-Gated (`Wave D2.7.4` 5-tier WDDM residency, closed-loop `SpillGuard`, `gone` heap recycling, async COM drops, `16 MiB` over-budget file heaps, `1,904 MiB` low-VA `SECOND`), AMER (`SetVideoMemoryReservation`), Darner (`stale.rs` leaked RT demotion, `8 MiB` texture heap option), J-BOX (`steady_areas.rs`, `trim.rs`).
-  - **Zero-Loss GPU/CPU & Pacing:** J-BOX (`meshtrim.rs`, `hand_over.rs`, CPU scheduler suite), AMER (`hiwait.rs` 400 µs pacer, `corepolicy.rs` D3D EcoQoS isolation, `menucap.rs`), Darner (`tile_balance.rs`).
-  - **Series S+ Visuals:** Tequila `v0.8.2` (`16x` static+dynamic AF, `csm_tuning.rs`, `steady_reflections.rs`, `tree_fade.rs`, `288` shaders) + Prosecco-Gated (`BEER + REBLUR` NRD v4.18.0) + Darner (`hair_shadow.rs`, `strands.rs`).
+- **Zero launcher bloat:** No Tauri, Node.js, pnpm, or WebView2 runtime — ships a plain native Windows WPF launcher (`Faye.cmd`, `< 15 MB` RAM) and a portable PowerShell CLI (`scripts\faye.ps1`).
+- **6 GB VRAM survival without downgrading visuals:** 5-tier WDDM residency priorities, closed-loop `SpillGuard`, `IDXGIAdapter3::SetVideoMemoryReservation`, cold & boot-orphan RT/DS demotion, GPU COPY-queue live `space` compaction with `O(1)` fullest-heap-first local packing, and an automatic `space` local cap (`1,536 MiB` Vanilla / `1,408 MiB` REBLUR on `≤ 6.25 GiB` GPUs).
+- **Optional BEER + REBLUR (NRD v4.18.0):** Drop `Prosecco-Reblur.dll` into `native\` and toggle `-Denoiser reblur` for full-resolution traced+Toksvig specular denoising at near-zero FPS cost.
+- **Reversible by design:** Every Faye subsystem has an explicit `=0` runtime kill-switch.
 
-See [SPEC.md](SPEC.md) for the full phased engineering specification, visual parity contract, and verification criteria, and [PROGRESS.md](PROGRESS.md) for the live phase-by-phase proof-of-work & benchmark ledger.
+---
 
-## License & Attribution
-Licensed under **GPL-3.0-or-later**. Full upstream credits to Tequila, Prosecco-Gated, J-BOX, Darner, AMER, LMB, Hustler, and upstream LARP are preserved in [ATTRIBUTION.md](ATTRIBUTION.md).
+## Honest Hardware & Scope Disclaimer
+
+Faye `v0.1.0` was developed and benchmarked exclusively on:
+- **CPU:** Intel Core i7-11800H (8C/16T, AVX2)
+- **GPU:** NVIDIA GeForce RTX 3060 Laptop GPU (`5,994 MiB` physical GDDR6, `5,226 MiB` DXGI budget, Resizable BAR **ON**)
+- **RAM:** `16 GB` DDR4-3200 + `66 GB` Windows pagefile (Windows 11 x64, `1920×1080` SDR)
+
+> **8 GB+ VRAM GPUs have NOT been benchmarked yet.** If you have an 8 GB, 12 GB, or 16 GB+ GPU, base **Tequila `v0.8.2`** may give equal or better performance until community testing is collected. On `> 6.25 GiB` GPUs, Faye automatically disables the `FAYE_SPACE_LOCAL_CAP_MB` soft cap (`0`).
+
+---
+
+## Verified Vice City Benchmarks (Proof of Work)
+
+All runs below were captured on the exact same machine and Vice City route (safe house → stash house → driving → gunfights → explosions → indoors; `0` crashes across all sessions). Full raw metrics and session logs are archived in [PROGRESS.md](PROGRESS.md).
+
+| Build & Configuration | Visual Settings | Avg FPS (Steady) | Peak VRAM | WDDM Eviction | `space` Compacted |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **Faye `v0.1.0` (30-cap, Vanilla)** | **Full uncut Series S** (`100%` draw/crowd/traffic, Full tex, `16×` AF, RT ON) | **27–30 FPS** *(locked cap)* | `≤ 5.75 GiB` | **0 MiB** | Live GPU COPY-queue |
+| **Faye `v0.1.0` (60-cap, Vanilla)** | **Full uncut Series S** (no lowered effects) | **30–34 FPS** *(40+ indoors)* | `≤ 5.80 GiB` | **0 MiB** | Live GPU COPY-queue |
+| **Faye `v0.1.0` (`BEER + REBLUR`)** | **Full uncut Series S** + NRD v4.18.0 (`traced+toksvig`) | **~0 FPS cost** vs Vanilla (`<5.85G`) | `≤ 5.85 GiB` | **0 MiB** | Live GPU COPY-queue |
+| **Tequila `v0.8.2` (Tuned Baseline)** | *60-cap + 7 lowered effects* (lowered shadows/foliage/volumetrics) | Higher peak indoors, *cut visuals* | `~5.8 GiB` | Low | None |
+
+*(Disclosure: The Tequila `v0.8.2` reference run used a 60 FPS cap and 7 lowered visual settings; Faye `v0.1.0` keeps 100% uncut Series S parity by default.)*
+
+---
+
+## Quickstart Guide
+
+### 1. Prerequisites
+- **Legal Xbox `v1.0.2.1` game files** (`game_scarlett_master.exe` + game archives). Faye does not include or distribute game files.
+- **Windows 10/11 x64** with an **AVX2** CPU (`x86-64-v3`), **16 GB+ RAM** (with a Windows pagefile of at least 32–64 GB recommended on 16 GB systems), and an **NVIDIA RTX 20/30-series GPU** with **Resizable BAR enabled** in BIOS.
+- **Proprietary DLLs (not redistributed in this repository):**
+  - **DLSS (Required for DLSS Quality K):** Copy `nvngx_dlss.dll` into `dlss\nvngx_dlss.dll` (next to `tequila.exe`).
+  - **Optional REBLUR (`-Denoiser reblur`):** Copy `Prosecco-Reblur.dll` (SHA-256 `8a9fe4eae4cec062c4c78e6753f6f9977c1c039c3268b0cb2f380bceafb3bb49`) into `native\Prosecco-Reblur.dll`.
+
+### 2. Launch via Native GUI (`Faye.cmd`)
+1. Double-click **`Faye.cmd`**.
+2. Click **`Browse...`** and select your Xbox `v1.0.2.1` game folder (containing `game_scarlett_master.exe`).
+3. On first run, click **`Precompile Shaders`** to build `native\render.pack` and warm PSOs.
+4. Click **`Play`** (settings are saved automatically to local `faye.ini`).
+
+### 3. Launch via CLI (`scripts\faye.ps1`)
+```powershell
+# Inspect resolved defaults and caller overrides
+.\scripts\faye.ps1 config
+
+# First-run shader precompile
+.\scripts\faye.ps1 precompile -GameDir "D:\Games\GTA6"
+
+# Play with default 30 FPS lock, full Series S parity, Vanilla denoiser
+.\scripts\faye.ps1 play -GameDir "D:\Games\GTA6"
+
+# Play with optional BEER + REBLUR (NRD v4.18.0) or 60 FPS cap
+.\scripts\faye.ps1 play -Denoiser reblur
+.\scripts\faye.ps1 play -Fps 60
+
+# Follow live logs
+.\scripts\faye.ps1 logs -Tail 200 -Follow
+```
+
+### 4. Building From Source
+Requires Rust (`rustup`, MSVC toolchain) and Windows SDK `10.0.26100.0+` (`dxc.exe`).
+```powershell
+# Portable x86-64-v3 build + stage into dist\faye\
+.\scripts\build-faye.ps1 -Lto thin -Stage
+
+# Release fat-LTO build (or pass -Cpu tigerlake for local Tiger Lake tuning)
+.\scripts\build-faye.ps1 -Lto fat -Stage
+```
+
+---
+
+## Runtime Kill-Switch Table
+
+Every Faye optimization can be disabled or tuned at runtime via environment variables (set in your shell before running `scripts\faye.ps1`, or in the launcher's **Extra Env Vars** field as `KEY=VAL; KEY2=VAL2`):
+
+| Subsystem | Env Variable | Default | Disable / Fallback |
+| :--- | :--- | :---: | :--- |
+| 5-Tier WDDM Residency Priority | `LARP_RESIDENCY_PRIORITY` | `1` | `0` |
+| Closed-Loop `SpillGuard` | `LARP_PC_SPILL_TRIM` | `1` | `0` |
+| Lock-Free Frame-Time EMA Pacing | `LARP_PC_ADAPTIVE_PACE` | `1` | `0` |
+| WDDM Local VRAM Reservation | `FAYE_VRAM_RESERVE` | `1` | `0` |
+| Cold RT/DS Residency Demotion | `LARP_COLD_RTDS_DEMOTE` | `1` | `0` |
+| Boot-Orphan RT Demotion | `FAYE_STALE_RT_DEMOTE` | `1` | `0` |
+| Zero-Lock Zombie View Reaper | `LARP_REAP_ZOMBIE_VIEWS` | `1` | `0` |
+| Steady Areas & RAM DXCache Trim | `FAYE_STEADY_AREAS` / `FAYE_RAM_TRIM` | `1` / `1` | `0` / `0` |
+| `space` Spill RAM Floor (MiB) | `FAYE_SPILL_RAM_FLOOR_MB` | `512` | `2048` (upstream) |
+| GPU COPY-Queue Live `space` Compaction | `FAYE_SPACE_COMPACT` | `1` | `0` |
+| Local `space` Dealt Heap Soft Cap (MiB) | `FAYE_SPACE_LOCAL_CAP_MB` | `auto` (`1536`/`1408` on `≤6.25G`, `0` on `8G+`) | `0` (uncapped) |
+| Physical `LocalRoom` Headroom Margin (MiB) | `FAYE_SPACE_SPILL_PHYS_MARGIN_MB` | `384` | `0` (legacy DXGI) |
+| Texture Heap Size (MiB) | `FAYE_TEXTURE_HEAP_MB` | `auto` (`16`) | `8`, `16`, or `32` |
+| PSO Cache Floor | `FAYE_PSO_FLOOR` | `5120` | `0` |
+| Cooperative CPU Spin-Yield | `FAYE_HAND_OVER` | `1` | `0` |
+| High-Res Timer + `400 µs` Spin Tail | `FAYE_HIGH_RES_TIMER` | `1` | `0` |
+| D3D Background Thread EcoQoS | `FAYE_CORE_POLICY` | `1` | `0` |
+| Menu FPS Cap | `FAYE_MENU_FPS_CAP` | `30` | `0` |
+| BEER Performance + NRD REBLUR | `FAYE_REBLUR` (or `-Denoiser reblur`) | `0` | `0` (zero overhead) |
+| REBLUR Hit-Distance / Toksvig / Inline | `LARP_REBLUR_HITDIST` / `TOKSVIG` / `INLINE` | `1` / `1` / `1` | `0` |
+| Steady Indirect Light (GI) | `LARP_STEADY_INDIRECT_LIGHT` (or `-SteadyGI`) | `0` | `0` |
+| In-Game Overlay Theme | `LARP_OVERLAY_THEME` | `faye` | `sunset`, `obsidian`, `ember`, etc. |
+
+---
+
+## Troubleshooting & FAQ
+
+- **16 GB RAM Out-of-Memory / Spill Failures:** Ensure Windows Virtual Memory (pagefile) is System-Managed or at least `32–64 GB` on an NVMe SSD. Faye's `FAYE_SPILL_RAM_FLOOR_MB=512` and `FAYE_RAM_TRIM=1` keep 16 GB systems stable, but a disabled or tiny pagefile will still cause OS allocation failures.
+- **Resizable BAR (ReBAR) OFF:** Faye's fast local `space` path and live GPU compaction require Resizable BAR enabled in BIOS + NVIDIA driver. Without ReBAR, the renderer falls back to staged CPU→GPU copies with higher overhead.
+- **DLSS Falling Back to TAAU:** Make sure `nvngx_dlss.dll` is placed in `dlss\nvngx_dlss.dll` next to `tequila.exe` (or set `$env:LARP_DLSS_PATH`).
+- **Toggling Optional Modes:** Try `-Fps 60` for unlocked frame rates, `-Denoiser reblur` for NRD v4.18.0 specular reflections, or `-TextureHeapMb 8` (`FAYE_TEXTURE_HEAP_MB=8`) for lower texture defragmentation traffic.
+- **In-Game HUD:** Press **F9** to cycle the Faye performance overlay (Full mode includes the compact `FAYE 6GB   Evict · Compact · SG` telemetry line) and **F10** for the in-game settings menu.
+
+---
+
+## License & Credits
+
+Faye is licensed under the **GNU General Public License v3.0 or later** — see [LICENSE](LICENSE) and [ATTRIBUTION.md](ATTRIBUTION.md) for full upstream and community credits.

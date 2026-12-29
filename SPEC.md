@@ -18,7 +18,7 @@ Faye is a single-machine, zero-bloat GTA VI PC Native port engineered exclusivel
 | **VRAM** | **5,994 MiB** physical / **5,226 MiB** Windows DXGI budget, **Resizable BAR ON** (`D3D12_HEAP_TYPE_GPU_UPLOAD`) |
 | **Driver & OS** | NVIDIA `621.47` (`32.0.16.2147`), Windows 11 Build `26300`, Agility SDK `1.620.2` |
 | **Display** | `1920x1080` 144 Hz SDR |
-| **Game Source** | `C:\Users\Akash Tayade\Games\GTA6\GTA6.Xbox.v1.0.2.1-CYBERLEEK` (Xbox `1.0.2.1`) |
+| **Game Source** | `<GAME_DIR>` (Xbox `1.0.2.1`, containing `game_scarlett_master.exe`) |
 
 ### Primary Goal
 Achieve a **locked 30 FPS (`<= 33.33 ms` P95 frame time)** with **true Xbox Series S visual parity** across free roam, fast city driving, and 5-star combat — with **zero WDDM VRAM eviction cliffs** and **zero shader/PSO stutter**.
@@ -47,13 +47,13 @@ Every optimization merged into Faye MUST preserve these defaults (**zero visual 
 
 ## 3. Reference Ports (Local Source Trees for Cherry-Picking)
 
-All reference ports are already cloned and freshly pulled under `C:\Users\Akash Tayade\source\repos\top-ports\`:
+Reference ports used during engineering (all GPL-3.0-or-later):
 
-- **Prosecco-Gated (`Wave D2.7.4`, `31b92da`):** `C:\Users\Akash Tayade\source\repos\top-ports\Prosecco-Gated`
-- **J-BOX (`v2.3.0`, `9dbae81`):** `C:\Users\Akash Tayade\source\repos\top-ports\J-BOX`
-- **Darner (`v2026.12.28.01`, `738fa445`):** `C:\Users\Akash Tayade\source\repos\top-ports\Darner`
-- **AMER (`v6.1.4`, `f38fa03`):** `C:\Users\Akash Tayade\source\repos\top-ports\amer`
-- **Tequila upstream (`v0.8.2`, `dc9231d5`):** `C:\Users\Akash Tayade\source\repos\top-ports\tequila`
+- **Prosecco-Gated (`Wave D2.7.4`, `31b92da`):** `<PORTS_DIR>\Prosecco-Gated`
+- **J-BOX (`v2.3.0`, `9dbae81`):** `<PORTS_DIR>\J-BOX`
+- **Darner (`v2026.12.28.01`, `738fa445`):** `<PORTS_DIR>\Darner`
+- **AMER (`v6.1.4`, `f38fa03`):** `<PORTS_DIR>\amer`
+- **Tequila upstream (`v0.8.2`, `dc9231d5`):** `<PORTS_DIR>\tequila`
 
 ---
 
