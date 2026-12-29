@@ -1215,12 +1215,18 @@ $BtnResetDefaults.Add_Click({
     Write-FayeIni $IniPath (Get-CurrentValues)
     Update-ModifiedIndicators
 
-    # Check if in-game F10 settings.ini exists and offer to reset it too.
+    # Check if in-game F10 settings.ini exists (including title-ID subfolders such as 7952987A\) and offer to reset it too.
     $baseDir = Resolve-RuntimeBase
+    $searchRoots = @(
+        (Join-Path $env:LOCALAPPDATA 'larp\data'),
+        (Join-Path $baseDir 'data')
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -Unique
     $candidates = @(
-        (Join-Path $env:LOCALAPPDATA 'larp\data\settings.ini'),
-        (Join-Path $baseDir 'data\settings.ini')
-    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -Unique
+        foreach ($r in $searchRoots) {
+            Get-ChildItem -LiteralPath $r -Filter 'settings.ini' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty FullName
+        }
+    ) | Select-Object -Unique
     $resetIniNote = ''
     if ($candidates.Count -gt 0) {
         $iniAns = [System.Windows.MessageBox]::Show(

@@ -24,12 +24,17 @@ Skip building `native/` (`tequila_native.dll` and `tequila-native.exe`).
 .PARAMETER Stage
 Copy built binaries, launcher (`Faye.cmd`, `scripts\faye*.ps1`), docs (`README.md`, `LICENSE`, `ATTRIBUTION.md`),
 `D3D12Core.dll`, and any available DLSS/REBLUR DLLs into `<repo>\dist\faye` (preserving existing `render.pack`).
+.PARAMETER Package
+Create a clean, redistributable `dist\faye-v<Version>-win64.zip` and `dist\SHA256SUMS.txt` containing ONLY
+the 9 redistributable Faye files (excluding proprietary DLLs, shader packs, and local user configs).
+.PARAMETER Version
+Release version tag used for `-Package` archive naming (defaults to `0.1.0`).
 .EXAMPLE
 .\scripts\build-faye.ps1 -Lto thin -Stage
 .EXAMPLE
 .\scripts\build-faye.ps1 -Lto thin -SkipCli -Stage
 .EXAMPLE
-.\scripts\build-faye.ps1 -Lto fat -Stage
+.\scripts\build-faye.ps1 -SkipNative -SkipCli -Stage -Package
 #>
 [CmdletBinding()]
 param(
@@ -39,10 +44,12 @@ param(
     [string]$Cpu = 'x86-64-v3',
     [string]$D3D12Core = $env:TEQUILA_D3D12CORE,
     [string]$PipelineList = $env:TEQUILA_NATIVE_LIST,
+    [string]$Version = '0.1.0',
     [switch]$SkipCli,
     [switch]$SkipNative,
     [switch]$BundleNative,
     [switch]$Stage,
+    [switch]$Package,
     [switch]$Help
 )
 
@@ -194,8 +201,8 @@ $commit = (& git -C $RepoRoot rev-parse --short=12 HEAD 2>$null)
 if ($LASTEXITCODE -ne 0 -or -not $commit) { $commit = '000000000000' } else { $commit = $commit.Trim() }
 $buildId = "$commit-" + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
 
-$dxc = Find-Dxc
-$resolvedCpu = Resolve-TargetCpu $Cpu
+$dxc = if (-not ($SkipNative -and $SkipCli)) { Find-Dxc } else { '<skipped>' }
+$resolvedCpu = if (-not ($SkipNative -and $SkipCli)) { Resolve-TargetCpu $Cpu } else { $Cpu }
 $resolvedD3D12 = Find-D3D12Core $D3D12Core
 if ($resolvedD3D12) {
     $hash = (Get-FileHash -LiteralPath $resolvedD3D12 -Algorithm SHA256).Hash
@@ -358,6 +365,62 @@ if ($Stage) {
         Write-Warning 'Prosecco-Reblur.dll not found; -Denoiser reblur will require Prosecco-Reblur.dll in dist\faye\native\.'
     }
     Write-Host "`nStaged Faye binaries to $stageDir" -ForegroundColor Magenta
+}
+
+if ($Package) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $distDir = Join-Path $RepoRoot 'dist'
+    $stageDir = Join-Path $distDir 'faye'
+    $zipName = "faye-v$Version-win64.zip"
+    $zipPath = Join-Path $distDir $zipName
+    $sumsPath = Join-Path $distDir 'SHA256SUMS.txt'
+
+    $resolveFirst = {
+        param([string[]]$Candidates, [string]$Label)
+        foreach ($c in $Candidates) {
+            if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+        }
+        throw "Required package file '$Label' not found in: $($Candidates -join ', ')"
+    }
+
+    $pkgFiles = @(
+        @{ Rel = 'Faye.cmd';                  Src = (& $resolveFirst @((Join-Path $RepoRoot 'Faye.cmd'), (Join-Path $stageDir 'Faye.cmd')) 'Faye.cmd') }
+        @{ Rel = 'tequila.exe';               Src = (& $resolveFirst @((Join-Path $stageDir 'tequila.exe'), (Join-Path $CliOutput 'tequila.exe')) 'tequila.exe') }
+        @{ Rel = 'native\tequila_native.dll'; Src = (& $resolveFirst @((Join-Path $stageDir 'native\tequila_native.dll'), (Join-Path $NativeOutput 'tequila_native.dll')) 'native\tequila_native.dll') }
+        @{ Rel = 'native\tequila-native.exe'; Src = (& $resolveFirst @((Join-Path $stageDir 'native\tequila-native.exe'), (Join-Path $NativeOutput 'tequila-native.exe')) 'native\tequila-native.exe') }
+        @{ Rel = 'scripts\faye.ps1';          Src = (& $resolveFirst @((Join-Path $RepoRoot 'scripts\faye.ps1'), (Join-Path $stageDir 'scripts\faye.ps1')) 'scripts\faye.ps1') }
+        @{ Rel = 'scripts\faye-launcher.ps1'; Src = (& $resolveFirst @((Join-Path $RepoRoot 'scripts\faye-launcher.ps1'), (Join-Path $stageDir 'scripts\faye-launcher.ps1')) 'scripts\faye-launcher.ps1') }
+        @{ Rel = 'README.md';                 Src = (& $resolveFirst @((Join-Path $RepoRoot 'README.md'), (Join-Path $stageDir 'README.md')) 'README.md') }
+        @{ Rel = 'LICENSE';                   Src = (& $resolveFirst @((Join-Path $RepoRoot 'LICENSE'), (Join-Path $stageDir 'LICENSE')) 'LICENSE') }
+        @{ Rel = 'ATTRIBUTION.md';            Src = (& $resolveFirst @((Join-Path $RepoRoot 'ATTRIBUTION.md'), (Join-Path $stageDir 'ATTRIBUTION.md')) 'ATTRIBUTION.md') }
+    )
+
+    $pkgRoot = Join-Path ([IO.Path]::GetTempPath()) ('faye-pkg-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force -Path $pkgRoot, $distDir | Out-Null
+        foreach ($f in $pkgFiles) {
+            $dst = Join-Path $pkgRoot $f.Rel
+            [IO.Directory]::CreateDirectory((Split-Path -Parent $dst)) | Out-Null
+            Copy-Item -LiteralPath $f.Src -Destination $dst -Force
+        }
+        if (Test-Path -LiteralPath $zipPath -PathType Leaf) {
+            Remove-Item -LiteralPath $zipPath -Force
+        }
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($pkgRoot, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+        $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sumLines = @("$zipHash  $zipName")
+        foreach ($f in $pkgFiles) {
+            $h = (Get-FileHash -LiteralPath $f.Src -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines += "$h  $($f.Rel -replace '\\', '/')"
+        }
+        Set-Content -LiteralPath $sumsPath -Value $sumLines -Encoding Ascii
+        $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
+        Write-Host "`nPackaged clean release archive: $zipPath ($zipMb MiB)" -ForegroundColor Green
+        Write-Host "  SHA256SUMS: $sumsPath" -ForegroundColor DarkGray
+    } finally {
+        Remove-Item -LiteralPath $pkgRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $totalSw.Stop()
