@@ -18,6 +18,52 @@ const SAID: Duration = Duration::from_secs(5);
 static MOST: AtomicU32 = AtomicU32::new(0);
 static BEGUN: AtomicU64 = AtomicU64::new(0);
 static IN_THE_WORLD: AtomicBool = AtomicBool::new(false);
+/// Lock-free smoothed frame duration (µs, α=1/16) and active target frame period (µs) for zero-overhead
+/// adaptive VRAM/defrag self-tuning (`card::SpillGuard` and `files_card`).
+static EMA_FRAME_US: AtomicU32 = AtomicU32::new(0);
+static TARGET_FRAME_US: AtomicU32 = AtomicU32::new(33_333);
+
+#[inline]
+fn update_ema_us(prev: u32, sample_us: u32) -> u32 {
+    // Clamp outliers at 150 ms so loading screens or alt-tab stalls never skew gameplay EMA.
+    let clamped = sample_us.clamp(4_000, 150_000);
+    if prev == 0 {
+        clamped
+    } else {
+        ((u64::from(prev) * 15 + u64::from(clamped)) / 16) as u32
+    }
+}
+
+pub(super) fn set_target_frame_us(period: Duration) {
+    let us = period.as_micros().clamp(4_000, 100_000) as u32;
+    TARGET_FRAME_US.store(us, Relaxed);
+}
+
+#[inline]
+pub(super) fn ema_frame_us() -> u32 {
+    EMA_FRAME_US.load(Relaxed)
+}
+
+#[inline]
+pub(super) fn target_frame_us() -> u32 {
+    TARGET_FRAME_US.load(Relaxed)
+}
+
+/// True when smoothed frame time exceeds target + 6.25% grace (at least +2 ms, e.g. >35.3 ms at 30 FPS).
+#[inline]
+pub(super) fn is_strained_for(ema_us: u32, target_us: u32) -> bool {
+    if ema_us == 0 || target_us == 0 {
+        return false;
+    }
+    let grace = (target_us / 16).max(2_000);
+    ema_us > target_us.saturating_add(grace)
+}
+
+#[inline]
+#[allow(dead_code)]
+pub(super) fn is_strained() -> bool {
+    is_strained_for(ema_frame_us(), target_frame_us())
+}
 
 /// At most so many frames a second from here on; none: as many as the engine likes.
 pub fn limit(most: Option<u32>) {
@@ -449,8 +495,13 @@ static SHOWN: Shown = Shown { all: AtomicU64::new(0), took: [const { AtomicU32::
 impl Shown {
     /// One more. (One thread shows them.)
     fn one(&self, took: Duration) {
+        let us: u32 = took.as_micros().try_into().unwrap_or(u32::MAX);
         let n = self.all.load(Relaxed);
-        self.took[n as usize % self.took.len()].store(took.as_micros().try_into().unwrap_or(u32::MAX), Relaxed);
+        self.took[n as usize % self.took.len()].store(us, Relaxed);
+        if n > 0 {
+            let next_ema = update_ema_us(EMA_FRAME_US.load(Relaxed), us);
+            EMA_FRAME_US.store(next_ema, Relaxed);
+        }
         self.all.store(n + 1, Relaxed);
         // SAFETY: only the address counts.
         unsafe { WakeByAddressAll(self.all.as_ptr().cast()) };

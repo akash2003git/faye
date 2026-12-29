@@ -99,8 +99,39 @@ fn limited([used, room]: [u64; 2]) -> [u64; 2] {
 }
 
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
+/// Cached bytes by which local VRAM usage exceeds the DXGI budget (`used.saturating_sub(room)`).
+static OVER_BUDGET: AtomicU64 = AtomicU64::new(0);
+/// Cached latest local VRAM usage (bytes) from DXGI local-memory queries.
+static LAST_USED: AtomicU64 = AtomicU64::new(0);
 /// What was in use and to be had when a frame ended last (0 to be had: nobody knows, or memory was refused a short time ago).
 static SEEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Updates cached over-budget pressure from a fresh DXGI local-memory query.
+pub(super) fn note_memory(used: u64, room: u64) {
+    LAST_USED.store(used, Relaxed);
+    OVER_BUDGET.store(used.saturating_sub(room), Relaxed);
+}
+
+/// Cached bytes over the local DXGI budget (`0` while within budget).
+#[allow(dead_code)]
+pub(super) fn over_budget_bytes() -> u64 {
+    OVER_BUDGET.load(Relaxed)
+}
+
+/// Dedicated physical VRAM of the active GPU (`0` before card init).
+pub(super) fn physical_vram_bytes() -> u64 {
+    CARD.get().map_or(0, |c| c.memory)
+}
+
+/// Cached bytes by which local VRAM usage exceeds physical GPU memory (`0` while within physical VRAM).
+#[allow(dead_code)]
+pub(super) fn physical_overflow_bytes() -> u64 {
+    let phys = physical_vram_bytes();
+    if phys == 0 {
+        return 0;
+    }
+    LAST_USED.load(Relaxed).saturating_sub(phys)
+}
 
 /// The same, without a question to the driver.
 pub(super) fn seen() -> [u64; 2] {
@@ -143,9 +174,10 @@ struct LookCache {
 static LOOK_CACHE: LookCache = LookCache { sample: Mutex::new(None), invalid: AtomicBool::new(false) };
 
 impl LookCache {
-    fn poll(&self, now: Instant, enabled: bool, query: impl FnOnce() -> Option<[u64; 2]>) -> Option<[u64; 2]> {
+    /// Returns `(sample, fresh)` where `fresh` is `true` only when DXGI was queried anew (not a cached repeat).
+    fn poll_fresh(&self, now: Instant, enabled: bool, query: impl FnOnce() -> Option<[u64; 2]>) -> (Option<[u64; 2]>, bool) {
         if !enabled {
-            return query();
+            return (query(), true);
         }
         let mut sample = self.sample.lock().unwrap_or_else(PoisonError::into_inner);
         // Clear before querying so a refusal racing DXGI still forces another poll next frame.
@@ -153,11 +185,16 @@ impl LookCache {
             && let Some((at, used, budget)) = *sample
             && now.duration_since(at) < Duration::from_millis(50)
         {
-            return Some([used, budget]);
+            return (Some([used, budget]), false);
         }
         let memory = query();
         *sample = memory.map(|[used, budget]| (now, used, budget));
-        memory
+        (memory, memory.is_some())
+    }
+
+    #[cfg(test)]
+    fn poll(&self, now: Instant, enabled: bool, query: impl FnOnce() -> Option<[u64; 2]>) -> Option<[u64; 2]> {
+        self.poll_fresh(now, enabled, query).0
     }
 
     fn invalidate(&self) {
@@ -166,8 +203,181 @@ impl LookCache {
     }
 }
 
+/// Prosecco-Gated Wave D2.7.4 live self-adjusting closed-loop `SpillGuard`:
+/// - Never fires in steady-state `room .. physical_vram` (`5,226–5,994 MiB` on RTX 3060 6 GB).
+/// - Dynamically scales threshold to `physical_vram.max(room + 512 MiB) + backoff_bytes`.
+/// - Uses lock-free live frame-time EMA (`frames::is_strained_for`) to stay quiet when FPS is locked and act fast
+///   (`~300 ms`) when FPS is actually strained above physical VRAM, keeping `1` warm spare per kind unless in severe
+///   physical overcommit (`>= physical + 256 MiB`).
+/// - Closed-loop feedback: if a trim freed `0 B` or VRAM bounced back without improving FPS, exponentially backs off
+///   cooldown (`3 s -> 6 s -> 12 s -> 24 s`) and raises threshold `+128 MiB` (up to `+512 MiB`); if a trim freed
+///   `>= 8 MiB` and actually relieved VRAM or improved FPS, stays snappy (`3 s`) and relaxes threshold back down.
+/// - Kill-switch: `LARP_PC_SPILL_TRIM=0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrimPlan {
+    trim_number: u64,
+    min_age: Duration,
+    keep_spare_per_kind: usize,
+    /// When strained above physical VRAM (`> phys`, `0` extra margin), also non-blockingly sweep empty
+    /// placed texture heaps and excess empty `space` dealt heaps (keeping `keep_spare_space` warm spares).
+    multi_pool: bool,
+    keep_spare_space: usize,
+}
+
+struct SpillGuard {
+    over_streak: u32,
+    calm_streak: u32,
+    cooldown: u32,
+    cooldown_polls: u32,
+    backoff_bytes: u64,
+    trims: u64,
+    /// Snapshot of the last trim awaiting closed-loop effectiveness evaluation when cooldown finishes.
+    last_trim: Option<(u64, u32, u64)>,
+}
+
+impl SpillGuard {
+    const STREAK_STRAINED: u32 = 6;   // ~300 ms sustained when FPS is dropping
+    const STREAK_HEALTHY: u32 = 16;   // ~800 ms sustained when FPS is locked
+    const CALM_RELAX_POLLS: u32 = 30; // ~1.5 s sustained <= physical VRAM to step down backoff
+    const COOLDOWN_BASE: u32 = 60;    // ~3.0 s at 50 ms fresh polls
+    const COOLDOWN_MAX: u32 = 480;    // ~24.0 s max backoff when trims are ineffective
+    const BACKOFF_STEP: u64 = 128 << 20;
+    const BACKOFF_MAX: u64 = 512 << 20;
+    const SEVERE_MARGIN: u64 = 256 << 20;
+    const MIN_EFFECTIVE_BYTES: u64 = 8 << 20;
+
+    const fn new() -> Self {
+        Self {
+            over_streak: 0,
+            calm_streak: 0,
+            cooldown: 0,
+            cooldown_polls: Self::COOLDOWN_BASE,
+            backoff_bytes: 0,
+            trims: 0,
+            last_trim: None,
+        }
+    }
+
+    fn base_threshold(room: u64, physical: u64) -> u64 {
+        physical.max(room.saturating_add(512 << 20))
+    }
+
+    fn observe(&mut self, fresh: bool, used: u64, room: u64, physical: u64, ema_us: u32, target_us: u32) -> Option<TrimPlan> {
+        if !fresh || room == 0 {
+            return None;
+        }
+        // Clean relief below DXGI budget: immediately reset pressure state and backoff.
+        if used <= room {
+            self.over_streak = 0;
+            self.calm_streak = 0;
+            self.backoff_bytes = 0;
+            self.cooldown_polls = Self::COOLDOWN_BASE;
+            self.last_trim = None;
+            if self.cooldown > 0 {
+                self.cooldown -= 1;
+            }
+            return None;
+        }
+        let base = Self::base_threshold(room, physical);
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            if self.cooldown == 0
+                && let Some((prev_used, prev_ema, freed_bytes)) = self.last_trim.take()
+            {
+                let vram_relieved = used <= base || used.saturating_add(Self::MIN_EFFECTIVE_BYTES) < prev_used;
+                let fps_improved = prev_ema > 0 && ema_us > 0 && ema_us.saturating_add(1_000) < prev_ema;
+                if freed_bytes >= Self::MIN_EFFECTIVE_BYTES && (vram_relieved || fps_improved) {
+                    self.cooldown_polls = (self.cooldown_polls / 2).max(Self::COOLDOWN_BASE);
+                    self.backoff_bytes = self.backoff_bytes.saturating_sub(Self::BACKOFF_STEP);
+                } else {
+                    self.cooldown_polls = (self.cooldown_polls.saturating_mul(2)).min(Self::COOLDOWN_MAX);
+                    self.backoff_bytes = (self.backoff_bytes + Self::BACKOFF_STEP).min(Self::BACKOFF_MAX);
+                }
+            }
+            if used <= base {
+                self.over_streak = 0;
+                self.calm_streak = self.calm_streak.saturating_add(1);
+                if self.calm_streak >= Self::CALM_RELAX_POLLS
+                    && (self.backoff_bytes > 0 || self.cooldown_polls > Self::COOLDOWN_BASE)
+                {
+                    self.backoff_bytes = self.backoff_bytes.saturating_sub(Self::BACKOFF_STEP);
+                    self.cooldown_polls = (self.cooldown_polls / 2).max(Self::COOLDOWN_BASE);
+                    self.calm_streak = 0;
+                }
+            } else {
+                self.calm_streak = 0;
+            }
+            return None;
+        }
+
+        if used <= base {
+            self.over_streak = 0;
+            if self.backoff_bytes > 0 || self.cooldown_polls > Self::COOLDOWN_BASE {
+                self.calm_streak = self.calm_streak.saturating_add(1);
+                if self.calm_streak >= Self::CALM_RELAX_POLLS {
+                    self.backoff_bytes = self.backoff_bytes.saturating_sub(Self::BACKOFF_STEP);
+                    self.cooldown_polls = (self.cooldown_polls / 2).max(Self::COOLDOWN_BASE);
+                    self.calm_streak = 0;
+                }
+            } else {
+                self.calm_streak = 0;
+            }
+            return None;
+        }
+
+        self.calm_streak = 0;
+        let threshold = base.saturating_add(self.backoff_bytes);
+        if used <= threshold {
+            self.over_streak = 0;
+            return None;
+        }
+
+        let strained = super::frames::is_strained_for(ema_us, target_us);
+        let need_streak = if strained { Self::STREAK_STRAINED } else { Self::STREAK_HEALTHY };
+        self.over_streak = self.over_streak.saturating_add(1);
+        if self.over_streak < need_streak {
+            return None;
+        }
+
+        self.over_streak = 0;
+        self.trims = self.trims.saturating_add(1);
+        let multi_pool = strained;
+        let severe = strained && used >= base.saturating_add(Self::SEVERE_MARGIN);
+        let (min_age, keep_spare_per_kind, keep_spare_space) = if severe {
+            (Duration::from_millis(200), 0, 1)
+        } else {
+            (Duration::from_millis(500), 1, 2)
+        };
+        Some(TrimPlan { trim_number: self.trims, min_age, keep_spare_per_kind, multi_pool, keep_spare_space })
+    }
+
+    fn record_result(&mut self, used: u64, ema_us: u32, freed_bytes: u64) {
+        if freed_bytes == 0 {
+            self.cooldown_polls = (self.cooldown_polls.saturating_mul(2)).min(Self::COOLDOWN_MAX);
+            self.backoff_bytes = (self.backoff_bytes + Self::BACKOFF_STEP).min(Self::BACKOFF_MAX);
+            self.cooldown = self.cooldown_polls;
+            self.last_trim = None;
+        } else {
+            self.cooldown = self.cooldown_polls;
+            self.last_trim = Some((used, ema_us, freed_bytes));
+        }
+    }
+}
+
+static SPILL_GUARD: Mutex<SpillGuard> = Mutex::new(SpillGuard::new());
+
+pub(super) fn spill_trim_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("LARP_PC_SPILL_TRIM"))
+}
+
 pub(super) fn invalidate_look_cache() {
     LOOK_CACHE.invalidate();
+}
+
+/// Dispatches SpillGuard trims across VRAM pools (wired incrementally across Phase 1 commits).
+fn run_spill_trim(_plan: TrimPlan) -> (u32, u64, u64, u64, bool) {
+    (0, 0, 0, 0, _plan.multi_pool)
 }
 
 /// A frame ended: whether the card's memory is short is looked at anew.
@@ -175,7 +385,8 @@ pub(super) fn look() {
     static CACHE: OnceLock<bool> = OnceLock::new();
     let cache = *CACHE.get_or_init(|| super::dlss_inputs::says("LARP_PC_CARD_POLL_CACHE"));
     // Apply changes to the player's limit and run the pressure and RR policies every frame, even on a cache hit.
-    let memory = LOOK_CACHE.poll(Instant::now(), cache, || memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)).map(limited);
+    let (raw, fresh) = LOOK_CACHE.poll_fresh(Instant::now(), cache, || memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL));
+    let memory = raw.map(limited);
     let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|until| Instant::now() < until);
     let short = refused || memory.is_some_and(|[used, room]| trim_short(false, used, room, false, false));
     static RAISE: OnceLock<bool> = OnceLock::new();
@@ -188,6 +399,47 @@ pub(super) fn look() {
     let [used, room] = memory.filter(|_| !refused).unwrap_or_default();
     SEEN[0].store(used, Relaxed);
     SEEN[1].store(room, Relaxed);
+    if let Some([used, room]) = memory {
+        note_memory(used, room);
+        if spill_trim_on() && fresh {
+            let physical = physical_vram_bytes();
+            let ema_us = super::frames::ema_frame_us();
+            let target_us = super::frames::target_frame_us();
+            let plan = SPILL_GUARD
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .observe(fresh, used, room, physical, ema_us, target_us);
+            if let Some(plan) = plan {
+                let (freed_heaps, freed_bytes, files_bytes, extra_bytes, used_multi_pool) = run_spill_trim(plan);
+                let (next_cooldown, next_backoff_mib) = {
+                    let mut guard = SPILL_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.record_result(used, ema_us, freed_bytes);
+                    (guard.cooldown_polls, guard.backoff_bytes >> 20)
+                };
+                if freed_bytes > 0 {
+                    invalidate_look_cache();
+                }
+                if plan.trim_number <= 8 || plan.trim_number.is_power_of_two() {
+                    tracing::info!(
+                        trims = plan.trim_number,
+                        used_mib = used >> 20,
+                        room_mib = room >> 20,
+                        phys_mib = physical >> 20,
+                        ema_ms = ema_us as f32 / 1000.0,
+                        freed_heaps,
+                        freed_mib = freed_bytes >> 20,
+                        files_mib = files_bytes >> 20,
+                        extra_mib = extra_bytes >> 20,
+                        multi_pool = used_multi_pool,
+                        keep_spare = plan.keep_spare_per_kind,
+                        cooldown_polls = next_cooldown,
+                        backoff_mib = next_backoff_mib,
+                        "PC renderer: adaptive spill guard evaluated over-physical VRAM"
+                    );
+                }
+            }
+        }
+    }
     super::rr::has_room(memory.map_or(0, |[_, room]| room), short);
 }
 
@@ -227,19 +479,83 @@ pub(super) fn short() -> bool {
 
 /// What is kept for so long with nothing in it is not wanted any more.
 const KEPT: Duration = Duration::from_secs(5);
+/// Under short VRAM pressure with `SpillGuard` active, keep empty heaps for 1.5 s (45 frames at 30 FPS)
+/// instead of releasing at 0 ms and triggering immediate `CreateHeap` churn on the next frame.
+const KEPT_SHORT: Duration = Duration::from_millis(1500);
+
+fn is_done_with_for(elapsed: Duration, is_short: bool, trim_early: bool, spill_trim: bool) -> bool {
+    if spill_trim {
+        let ttl = if is_short || trim_early { KEPT_SHORT } else { KEPT };
+        elapsed >= ttl
+    } else {
+        is_short || trim_early || elapsed >= KEPT
+    }
+}
 
 /// Whether memory nothing has been in since then goes back to the card. (By the clock and not by frames alone: those are longest when there is not
 /// enough memory.)
 pub(super) fn is_done_with(since: Instant) -> bool {
-    short() || TRIM_EARLY.load(Relaxed) || since.elapsed() >= KEPT
+    is_done_with_for(since.elapsed(), short(), TRIM_EARLY.load(Relaxed), spill_trim_on())
+}
+
+/// Enables explicit D3D12 residency priorities (`MAXIMUM` BVH/arena, `HIGH` RT/DS & active heaps, `LOW` streamed
+/// `files_card` world texture heaps, `MINIMUM` cold/orphan RT/DS; `LARP_RESIDENCY_PRIORITY=0` disables all hints).
+pub(super) fn residency_priority_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_RESIDENCY_PRIORITY")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
 }
 
 /// This memory of the card's is to stay there when there is not enough for everybody. Windows puts away what counts least, and what it put away lies
 /// in ordinary memory then, which the card reads fifty times slower, long after there is room again. By itself it holds textures that are drawn to
 /// above all the rest; what a frame cannot do without comes to them or above them (`above`), and the textures of the files are the first to go.
 pub(super) fn stays(device: &ID3D12Device, heap: &ID3D12Heap, above: bool) {
+    if !residency_priority_on() {
+        return;
+    }
     let how = if above { D3D12_RESIDENCY_PRIORITY_MAXIMUM } else { D3D12_RESIDENCY_PRIORITY_HIGH };
     // SAFETY: a live heap; both lists live for the call. (If it fails the heap counts as others do.)
+    let _ = unsafe { device.cast::<ID3D12Device1>().and_then(|d| d.SetResidencyPriority(1, &heap.cast().ok(), &how)) };
+}
+
+/// Marks a standalone committed D3D12 resource (e.g. every-frame RT/DS render targets) `HIGH` (or `MAXIMUM`)
+/// residency priority so WDDM never evicts active render targets before `LOW`-priority streamed world textures.
+/// Only call on committed resources (D3D12 forbids `SetResidencyPriority` on placed/reserved resources).
+#[allow(dead_code)]
+pub(super) fn stays_resource(device: &ID3D12Device, resource: &ID3D12Resource, above: bool) {
+    if !residency_priority_on() {
+        return;
+    }
+    let how = if above { D3D12_RESIDENCY_PRIORITY_MAXIMUM } else { D3D12_RESIDENCY_PRIORITY_HIGH };
+    // SAFETY: a live committed resource cast to `ID3D12Pageable`.
+    let _ = unsafe { device.cast::<ID3D12Device1>().and_then(|d| d.SetResidencyPriority(1, &resource.cast().ok(), &how)) };
+}
+
+/// Demotes an idle standalone committed D3D12 resource (e.g. cold/orphan RT/DS targets) to
+/// `D3D12_RESIDENCY_PRIORITY_MINIMUM` so WDDM pages idle targets out to shared RAM first — even ahead of
+/// `LOW`-priority streamed `files_card` world textures.
+/// Only call on committed resources (D3D12 forbids `SetResidencyPriority` on placed/reserved resources).
+#[allow(dead_code)]
+pub(super) fn minimum_priority_resource(device: &ID3D12Device, resource: &ID3D12Resource) {
+    if !residency_priority_on() {
+        return;
+    }
+    let how = D3D12_RESIDENCY_PRIORITY_MINIMUM;
+    // SAFETY: a live committed resource cast to `ID3D12Pageable`.
+    let _ = unsafe { device.cast::<ID3D12Device1>().and_then(|d| d.SetResidencyPriority(1, &resource.cast().ok(), &how)) };
+}
+
+/// Marks a streamed world-texture heap `LOW` residency priority so transient `> 5,226 MiB` spikes deterministically
+/// spill cold world textures before touching `HIGH` RT/DS targets, `HIGH` shader/buffer heaps, or `NORMAL` DLSS/PSOs.
+#[allow(dead_code)]
+pub(super) fn low_priority(device: &ID3D12Device, heap: &ID3D12Heap) {
+    if !residency_priority_on() {
+        return;
+    }
+    let how = D3D12_RESIDENCY_PRIORITY_LOW;
+    // SAFETY: a live heap cast to `ID3D12Pageable`.
     let _ = unsafe { device.cast::<ID3D12Device1>().and_then(|d| d.SetResidencyPriority(1, &heap.cast().ok(), &how)) };
 }
 
@@ -615,6 +931,87 @@ mod tests {
         let desc = DXGI_ADAPTER_DESC1 { AdapterLuid: id, ..Default::default() };
         let why = check(&gpu.device, &desc, false).err().expect("wrong adapter");
         assert!(why.contains(&format!("selected LUID {:016x}", luid(id))));
+    }
+
+    #[test]
+    fn spill_guard_and_kept_short_reconcile_cleanly() {
+        const MIB: u64 = 1 << 20;
+        let room = 5226 * MIB;
+        let phys = 5994 * MIB;
+        let target = 33_333u32;
+        let locked_ema = 33_400u32;
+        let strained_ema = 39_000u32;
+
+        // 1. KEPT_SHORT (1.5 s) protects warm spares when SpillGuard is active; legacy 0 ms release when disabled.
+        assert!(!is_done_with_for(Duration::from_millis(500), true, true, true));
+        assert!(is_done_with_for(Duration::from_millis(1500), true, false, true));
+        assert!(is_done_with_for(Duration::from_millis(1500), false, true, true));
+        assert!(!is_done_with_for(Duration::from_millis(1500), false, false, true));
+        assert!(is_done_with_for(Duration::from_millis(0), true, false, false));
+        assert!(is_done_with_for(Duration::from_millis(0), false, true, false));
+
+        let mut g = SpillGuard::new();
+        let cache = LookCache::default();
+        let now = Instant::now();
+        let (m0, f0) = cache.poll_fresh(now, true, || Some([6050 * MIB, room]));
+        assert_eq!((m0, f0), (Some([6050 * MIB, room]), true));
+        let (m1, f1) = cache.poll_fresh(now + Duration::from_millis(16), true, || Some([9999 * MIB, room]));
+        assert_eq!((m1, f1), (Some([6050 * MIB, room]), false));
+        cache.invalidate();
+        let (m2, f2) = cache.poll_fresh(now + Duration::from_millis(16), true, || Some([6100 * MIB, room]));
+        assert_eq!((m2, f2), (Some([6100 * MIB, room]), true));
+
+        // 2. Steady-state 5,226–5,994 MiB (over DXGI room, within physical VRAM): NEVER fires even if strained.
+        for _ in 0..40 {
+            assert_eq!(g.observe(true, 5900 * MIB, room, phys, strained_ema, target), None);
+        }
+        assert_eq!(g.trims, 0);
+
+        // 3. Strained just above physical VRAM (6020 MiB) immediately sets multi_pool=true with 1 warm spare.
+        for _ in 0..(SpillGuard::STREAK_STRAINED - 1) {
+            assert_eq!(g.observe(true, 6020 * MIB, room, phys, strained_ema, target), None);
+        }
+        let p1 = g.observe(true, 6020 * MIB, room, phys, strained_ema, target).expect("trim 1");
+        assert_eq!((p1.trim_number, p1.keep_spare_per_kind, p1.multi_pool, p1.keep_spare_space), (1, 1, true, 2));
+        g.record_result(6020 * MIB, strained_ema, 0);
+        assert_eq!(g.cooldown_polls, SpillGuard::COOLDOWN_BASE * 2);
+        assert_eq!(g.backoff_bytes, SpillGuard::BACKOFF_STEP);
+
+        // 4. Severe physical overcommit (>= phys + 256 MiB) while strained -> keep_spare=0, space_spare=1.
+        for _ in 0..g.cooldown_polls {
+            assert_eq!(g.observe(true, 6100 * MIB, room, phys, strained_ema, target), None);
+        }
+        for _ in 0..(SpillGuard::STREAK_STRAINED - 1) {
+            assert_eq!(g.observe(true, 6300 * MIB, room, phys, strained_ema, target), None);
+        }
+        let p2 = g.observe(true, 6300 * MIB, room, phys, strained_ema, target).expect("trim 2");
+        assert_eq!((p2.trim_number, p2.keep_spare_per_kind, p2.multi_pool, p2.keep_spare_space), (2, 0, true, 1));
+        g.record_result(6300 * MIB, strained_ema, 16 * MIB);
+        for _ in 0..g.cooldown_polls {
+            assert_eq!(g.observe(true, 6280 * MIB, room, phys, 35_000, target), None);
+        }
+        assert_eq!((g.cooldown_polls, g.backoff_bytes), (SpillGuard::COOLDOWN_BASE, 0));
+
+        // 5. Healthy locked 30 FPS above physical VRAM requires longer streak (16) and stays single-pool.
+        for _ in 0..(SpillGuard::STREAK_HEALTHY - 1) {
+            assert_eq!(g.observe(true, 6300 * MIB, room, phys, locked_ema, target), None);
+        }
+        let p3 = g.observe(true, 6300 * MIB, room, phys, locked_ema, target).expect("trim 3");
+        assert_eq!((p3.trim_number, p3.keep_spare_per_kind, p3.multi_pool), (3, 1, false));
+
+        // 6. Sustained calm <= physical VRAM relaxes backoff; dropping below DXGI room resets immediately.
+        g.record_result(6300 * MIB, locked_ema, 0);
+        for _ in 0..SpillGuard::CALM_RELAX_POLLS {
+            assert_eq!(g.observe(true, 5700 * MIB, room, phys, locked_ema, target), None);
+        }
+        assert_eq!((g.backoff_bytes, g.cooldown_polls), (0, SpillGuard::COOLDOWN_BASE));
+        g.backoff_bytes = SpillGuard::BACKOFF_MAX;
+        g.cooldown_polls = SpillGuard::COOLDOWN_MAX;
+        assert_eq!(g.observe(true, 5000 * MIB, room, phys, locked_ema, target), None);
+        assert_eq!((g.backoff_bytes, g.cooldown_polls), (0, SpillGuard::COOLDOWN_BASE));
+
+        assert!(!super::super::frames::is_strained_for(33_400, 33_333));
+        assert!(super::super::frames::is_strained_for(36_000, 33_333));
     }
 
     #[test]

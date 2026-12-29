@@ -57,14 +57,19 @@ fn calm(outside: u64, now: u64, until: &AtomicU64) -> bool {
 }
 
 /// Whether the renderer's card is one of 6 GB that may go up to [`SIX_ROOM`] now. (Under Wine nobody says what was put away.)
+/// When `SpillGuard` (`LARP_PC_SPILL_TRIM=1`) is active, `limit::of` stays on the truthful DXGI budget so
+/// `SIX_ROOM` never fights `SpillGuard`'s physical-VRAM surge trimming.
+fn six_for(tune_6gb: bool, spill_trim: bool, card_memory: Option<u64>, on_wine: bool, is_calm: bool) -> bool {
+    !spill_trim && tune_6gb && !on_wine && is_calm && card_memory.is_some_and(|mem| SIX_CARDS.contains(&mem))
+}
+
 fn six() -> bool {
     static BEGAN: OnceLock<Instant> = OnceLock::new();
     static WINE: OnceLock<bool> = OnceLock::new();
     static UNTIL: AtomicU64 = AtomicU64::new(0);
-    super::card::get().is_some_and(|card| SIX_CARDS.contains(&card.memory))
-        && trims().tune_6gb
-        && !*WINE.get_or_init(crate::panels::f1::base::rig::on_wine)
-        && calm(super::strayed::bytes(), BEGAN.get_or_init(Instant::now).elapsed().as_millis() as u64, &UNTIL)
+    let mem = super::card::get().map(|card| card.memory);
+    let is_calm = calm(super::strayed::bytes(), BEGAN.get_or_init(Instant::now).elapsed().as_millis() as u64, &UNTIL);
+    six_for(trims().tune_6gb, super::card::spill_trim_on(), mem, *WINE.get_or_init(crate::panels::f1::base::rig::on_wine), is_calm)
 }
 
 /// Of `bytes` that Windows gives, what counts as the whole on such a card (`six`), and on any other.
@@ -318,6 +323,12 @@ mod tests {
         // RTX 4050, RTX 3050 6 GB, GTX 1060; and none of 4, 8 and more.
         assert!([5920, 5996, 6144].iter().all(|mib| SIX_CARDS.contains(&(mib * MIB))));
         assert!([4096, 5120, 7899, 8188, 12_282, 16_048].iter().all(|mib| !SIX_CARDS.contains(&(mib * MIB))));
+        // With SpillGuard active (`spill_trim = true`), SIX_ROOM stays inactive so it never fights SpillGuard.
+        assert!(!six_for(true, true, Some(5994 * MIB), false, true));
+        // With SpillGuard disabled (`LARP_PC_SPILL_TRIM=0`), legacy 6 GB budget raising still works when calm.
+        assert!(six_for(true, false, Some(5994 * MIB), false, true));
+        assert!(!six_for(true, false, Some(5994 * MIB), false, false));
+        assert!(!six_for(false, false, Some(5994 * MIB), false, true));
         assert_eq!(raised(5152 * MIB, true), 5632 * MIB);
         // What the card has, more from Windows, less because others want it, and no answer: as they are.
         for mib in [5920, 5700, 5119, 3000, 0] {

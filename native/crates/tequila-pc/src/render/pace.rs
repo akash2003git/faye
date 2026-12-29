@@ -320,6 +320,7 @@ impl Pace {
         let asked = if microseconds == 0 { SIXTIETH } else { Duration::from_micros(microseconds.into()) };
         let asked = if stale(asked) { SIXTIETH } else { asked };
         let every = length(asked, (self.cap)()).max(loading_cap());
+        super::frames::set_target_frame_us(every);
         {
             let mut c = self.clock();
             c.asked = asked;
@@ -345,6 +346,7 @@ impl Pace {
             let now = Instant::now();
             // (The player may have changed it.)
             let every = scheduled(wanted(c.asked, (self.cap)()), loading, super::vblanks::paced);
+            super::frames::set_target_frame_us(every);
             let turn = c.begin(place, limit, every, now, rules);
             if event == FLIP && limit >= every && turn.left <= limit {
                 let held = c.flips.observe(every, turn.left, !loading.is_zero());
