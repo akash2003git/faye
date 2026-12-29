@@ -17,34 +17,42 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetCurrentThread, OpenThread, SetThreadInformation, SetThreadPriority,
+    GetCurrentProcess, GetCurrentThread, GetThreadId, SetThreadInformation, SetThreadPriority,
     THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
     THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_QUERY_LIMITED_INFORMATION,
     THREAD_SET_INFORMATION, THREAD_SET_LIMITED_INFORMATION, ThreadPowerThrottling,
 };
 
-const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
 const INITIAL_BACKOFF_SECS: u64 = 1;
 const MAX_BACKOFF_SECS: u64 = 30;
 
-#[repr(C)]
-#[allow(non_snake_case)]
-struct THREADENTRY32 {
-    dwSize: u32,
-    cntUsage: u32,
-    th32ThreadID: u32,
-    th32OwnerProcessID: u32,
-    tpBasePri: i32,
-    tpDeltaPri: i32,
-    dwFlags: u32,
-}
+type NtGetNextThreadFn = unsafe extern "system" fn(
+    HANDLE,
+    HANDLE,
+    u32,
+    u32,
+    u32,
+    *mut HANDLE,
+) -> i32;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> HANDLE;
-    fn Thread32First(snapshot: HANDLE, entry: *mut THREADENTRY32) -> i32;
-    fn Thread32Next(snapshot: HANDLE, entry: *mut THREADENTRY32) -> i32;
     fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+}
+
+fn nt_get_next_thread_fn() -> Option<NtGetNextThreadFn> {
+    static FN: OnceLock<Option<NtGetNextThreadFn>> = OnceLock::new();
+    *FN.get_or_init(|| {
+        // SAFETY: ntdll.dll is always loaded in every Win32 process; NtGetNextThread exists since Vista.
+        unsafe {
+            let ntdll = GetModuleHandleW(windows_sys::w!("ntdll.dll"));
+            if ntdll.is_null() {
+                return None;
+            }
+            let p = GetProcAddress(ntdll, b"NtGetNextThread\0".as_ptr());
+            p.map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, NtGetNextThreadFn>(f))
+        }
+    })
 }
 
 struct OwnedHandle(HANDLE);
@@ -147,44 +155,41 @@ pub(crate) fn hint_frame_thread() {
     }
 }
 
-fn sweep_once(pid: u32, isolated: &mut HashSet<u32>) -> usize {
-    // SAFETY: process-wide thread snapshot handle wrapped in RAII guard.
-    let Some(snap) = OwnedHandle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }) else {
+fn sweep_once(isolated: &mut HashSet<u32>) -> usize {
+    let Some(nt_get_next_thread) = nt_get_next_thread_fn() else {
         return 0;
     };
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        cntUsage: 0,
-        th32ThreadID: 0,
-        th32OwnerProcessID: 0,
-        tpBasePri: 0,
-        tpDeltaPri: 0,
-        dwFlags: 0,
-    };
+    let rights = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION;
+    // SAFETY: current process pseudo-handle.
+    let proc = unsafe { GetCurrentProcess() };
+    let mut cur: Option<OwnedHandle> = None;
     let mut newly_isolated = 0usize;
-    // SAFETY: initialized dwSize and valid snapshot handle.
-    if unsafe { Thread32First(snap.raw(), &mut entry) } != 0 {
-        loop {
-            if entry.th32OwnerProcessID == pid && !isolated.contains(&entry.th32ThreadID) {
-                let rights = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION;
-                // SAFETY: thread belongs to our own process.
-                if let Some(th) = OwnedHandle::new(unsafe { OpenThread(rights, 0, entry.th32ThreadID) })
-                    && let Some(name) = thread_description(th.raw())
-                    && is_d3d_background_thread(&name)
-                {
-                    set_eco_qos(th.raw(), true);
-                    // SAFETY: valid handle with THREAD_SET_INFORMATION.
-                    let _ = unsafe { SetThreadPriority(th.raw(), THREAD_PRIORITY_BELOW_NORMAL) };
-                    isolated.insert(entry.th32ThreadID);
-                    newly_isolated += 1;
-                    tracing::debug!(tid = entry.th32ThreadID, name, "corepolicy: isolated D3D background thread (EcoQoS + BELOW_NORMAL)");
-                }
-            }
-            // SAFETY: advancing valid snapshot.
-            if unsafe { Thread32Next(snap.raw(), &mut entry) } == 0 {
-                break;
-            }
+    loop {
+        let mut next: HANDLE = std::ptr::null_mut();
+        let prev = cur.as_ref().map_or(std::ptr::null_mut(), OwnedHandle::raw);
+        // SAFETY: process-local thread enumeration via ntdll!NtGetNextThread (no system-wide snapshot lock).
+        let status = unsafe { nt_get_next_thread(proc, prev, rights, 0, 0, &mut next) };
+        if status < 0 {
+            break;
         }
+        let Some(th) = OwnedHandle::new(next) else {
+            break;
+        };
+        // SAFETY: valid thread handle returned by NtGetNextThread with THREAD_QUERY_LIMITED_INFORMATION.
+        let tid = unsafe { GetThreadId(th.raw()) };
+        if tid != 0
+            && !isolated.contains(&tid)
+            && let Some(name) = thread_description(th.raw())
+            && is_d3d_background_thread(&name)
+        {
+            set_eco_qos(th.raw(), true);
+            // SAFETY: valid handle with THREAD_SET_INFORMATION.
+            let _ = unsafe { SetThreadPriority(th.raw(), THREAD_PRIORITY_BELOW_NORMAL) };
+            isolated.insert(tid);
+            newly_isolated += 1;
+            tracing::debug!(tid, name, "corepolicy: isolated D3D background thread (EcoQoS + BELOW_NORMAL)");
+        }
+        cur = Some(th);
     }
     newly_isolated
 }
@@ -197,15 +202,13 @@ pub(crate) fn start() {
         return;
     }
     STARTED.call_once(|| {
-        tracing::info!("corepolicy: D3D background thread EcoQoS isolation active (FAYE_CORE_POLICY=1, no hard affinity pinning)");
+        tracing::info!("corepolicy: D3D background thread EcoQoS isolation active (FAYE_CORE_POLICY=1, NtGetNextThread, no hard affinity pinning)");
         let _ = std::thread::Builder::new().name("faye-corepolicy".into()).spawn(|| {
-            // SAFETY: pure process ID query.
-            let pid = unsafe { GetCurrentProcessId() };
             let mut isolated = HashSet::new();
             let mut backoff = INITIAL_BACKOFF_SECS;
             loop {
                 std::thread::sleep(Duration::from_secs(backoff));
-                let found = sweep_once(pid, &mut isolated);
+                let found = sweep_once(&mut isolated);
                 backoff = next_backoff_secs(backoff, found > 0);
             }
         });
@@ -231,5 +234,12 @@ mod tests {
         assert!(parse_enabled(Some("1")));
         assert!(!parse_enabled(Some("0")));
         assert!(!parse_enabled(Some("off")));
+    }
+
+    #[test]
+    fn sweep_once_uses_process_local_nt_get_next_thread() {
+        assert!(nt_get_next_thread_fn().is_some(), "ntdll!NtGetNextThread must resolve on Windows");
+        let mut isolated = HashSet::new();
+        let _ = sweep_once(&mut isolated);
     }
 }

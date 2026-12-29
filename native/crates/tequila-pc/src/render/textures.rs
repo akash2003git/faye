@@ -1840,6 +1840,9 @@ impl Textures {
         match made {
             Ok(mut t) => {
                 (t.laid, t.in_place) = (words[11], self.in_place(&t, object, words));
+                if let Some(&va) = self.object_va.read().unwrap_or_else(|e| e.into_inner()).get(&object) {
+                    t.console_va.store(va, Relaxed);
+                }
                 let now = self.frame.load(Relaxed);
                 t.rests = self.rest_targets && may_rest(&t.title, t.in_place.is_some(), now);
                 t.used = AtomicU64::new(now);
@@ -1899,6 +1902,7 @@ impl Textures {
     /// The engine gave up an object, whose memory is at `address`: its texture goes when the last list and view that hold it are done, and no view
     /// finds it by the address.
     pub(crate) fn let_go(&self, object: usize, address: u64) {
+        self.object_va.write().unwrap_or_else(|e| e.into_inner()).remove(&object);
         // Neither address book admits zero. Other objects may have reused a
         // nonzero address between the shared lookup and taking the write lock.
         if address != 0 || !self.opt2 {
@@ -1930,6 +1934,7 @@ impl Textures {
     fn released(&self, object: usize, id: u32) {
         let removed = self.live.write().unwrap_or_else(|e| e.into_inner()).remove(object, id, self.opt2);
         if let Some(t) = removed {
+            self.object_va.write().unwrap_or_else(|e| e.into_inner()).remove(&object);
             self.counts.released.fetch_add(1, Relaxed);
             self.retire(t);
         }
@@ -3833,6 +3838,25 @@ mod tests {
         assert!(stale[STALE_PICTURES + 1], "overwritten-VA RT must be marked stale");
         assert!(!stale[STALE_PICTURES + 2], "square shadow map must not be marked stale");
 
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn object_va_binds_on_create_and_prunes_on_let_go() {
+        let Some(gpu) = Gpu::get() else { return };
+        let all = Textures::with_async_drop(&gpu.device, false).unwrap();
+        let shape = words(3, 128, 128, 1, 1, 28, 1, TARGET);
+        let obj = 0x2000usize;
+        let va = 0x1_2345_0000u64;
+        // made_at before of() must bind into Tex::console_va on creation.
+        all.made_at(va, obj);
+        let tex = all.of(obj, &shape).unwrap();
+        assert_eq!(tex.console_va.load(Relaxed), va);
+        // let_go must prune object_va so a recycled object pointer does not inherit a stale VA.
+        all.let_go(obj, va);
+        assert!(!all.object_va.read().unwrap().contains_key(&obj));
+        let reused = all.of(obj, &shape).unwrap();
+        assert_eq!(reused.console_va.load(Relaxed), 0);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 
