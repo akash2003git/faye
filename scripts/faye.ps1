@@ -1,20 +1,27 @@
-<#
+﻿<#
 .SYNOPSIS
-Faye CLI runner for GTA VI PC Native (i7-11800H + RTX 3060 Laptop 6 GB, 1080p SDR, 30 FPS Series S parity).
+Faye v0.1.0 CLI runner for GTA VI PC Native (6 GB VRAM RTX 20/30-series & 16 GB RAM Edition).
 .DESCRIPTION
-Applies the verified RTX 3060 6 GB + i7-11800H environment defaults and dispatches `play`, `precompile`,
-`pack`, `logs`, or `config` to the built `tequila.exe` CLI.
+Applies the verified 6 GB VRAM + 16 GB RAM environment defaults (loading saved defaults from `faye.ini`
+when present, while preserving caller-set process environment overrides and explicit CLI flags) and
+dispatches `play`, `precompile`, `pack`, `nvprofile`, `logs`, or `config` to `tequila.exe`.
 .PARAMETER Command
-Subcommand to run: `play`, `precompile`, `pack`, `logs`, or `config`.
+Subcommand to run: `play`, `precompile`, `pack`, `nvprofile`, `logs`, or `config`.
 .PARAMETER Profile
 Visual/upscaling profile: `series-s` (default: DLSS Quality 720p->1080p) or `balanced` (DLSS Balanced).
 .PARAMETER Denoiser
-RT denoiser mode: `vanilla` (default), `reblur` (Phase 3 BEER + REBLUR), or `rr` (DLSS Ray Reconstruction).
+RT denoiser mode: `vanilla` (default — fastest), `reblur` (optional BEER + NRD v4.18.0 REBLUR), `rr`, or `rr-force`.
+.PARAMETER Fps
+Target frame rate cap (`30` default; accepts `0` for uncapped or `20..240`).
+.PARAMETER TextureHeapMb
+Texture heap size override in MiB: `auto` (default, 16 MiB), `8`, `16`, or `32`.
+.PARAMETER SteadyGI
+Enable `LARP_STEADY_INDIRECT_LIGHT=1` (off by default).
 .PARAMETER GameDir
-Path to the Xbox 1.0.2.1 game installation. Defaults to `LARP_GAME_DIR`, else
-`C:\Users\Akash Tayade\Games\GTA6\GTA6.Xbox.v1.0.2.1-CYBERLEEK`.
+Path to the Xbox v1.0.2.1 game installation (containing `game_scarlett_master.exe`).
+Resolved in order: `-GameDir` -> `$env:LARP_GAME_DIR` -> `faye.ini`.
 .PARAMETER TargetDir
-Cargo output directory containing `tequila.exe`. Defaults to `CARGO_TARGET_DIR`, else `<repo>\target`.
+Cargo output directory containing `tequila.exe` (when running from a source checkout).
 .PARAMETER Jobs
 Worker thread count for `precompile` / `pack` (0 = tool default).
 .PARAMETER Tail
@@ -26,9 +33,9 @@ Print the resolved environment and command without executing `tequila.exe`.
 .EXAMPLE
 .\scripts\faye.ps1 config
 .EXAMPLE
-.\scripts\faye.ps1 precompile
+.\scripts\faye.ps1 precompile -GameDir "D:\Games\GTA6"
 .EXAMPLE
-.\scripts\faye.ps1 play -Profile series-s -Denoiser vanilla
+.\scripts\faye.ps1 play -Profile series-s -Denoiser vanilla -Fps 30
 .EXAMPLE
 .\scripts\faye.ps1 logs -Tail 200 -Follow
 #>
@@ -44,9 +51,15 @@ param(
     [ValidateSet('vanilla', 'reblur', 'rr', 'rr-force')]
     [string]$Denoiser = 'vanilla',
 
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 20 -and $_ -le 240) })]
+    [int]$Fps = 30,
+
+    [ValidateSet('auto', '8', '16', '32')]
+    [string]$TextureHeapMb = 'auto',
+
     [switch]$SteadyGI,
 
-    [string]$GameDir = $env:LARP_GAME_DIR,
+    [string]$GameDir = '',
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [int]$Jobs = 0,
     [int]$Tail = 120,
@@ -66,14 +79,46 @@ if ($Help) {
 
 $RepoRoot = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $TargetTriple = 'x86_64-pc-windows-msvc'
-$DefaultGameDir = 'C:\Users\Akash Tayade\Games\GTA6\GTA6.Xbox.v1.0.2.1-CYBERLEEK'
-
-if (-not $GameDir) { $GameDir = $DefaultGameDir }
 if (-not $TargetDir) { $TargetDir = Join-Path $RepoRoot 'target' }
 $TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
 
+# Read optional persisted user settings from faye.ini (CLI flags & caller env vars take precedence).
+$IniPath = Join-Path $RepoRoot 'faye.ini'
+$ini = @{}
+if (Test-Path -LiteralPath $IniPath -PathType Leaf) {
+    foreach ($raw in Get-Content -LiteralPath $IniPath -ErrorAction SilentlyContinue) {
+        $line = $raw.Trim()
+        if (-not $line -or $line.StartsWith('#') -or $line.StartsWith(';') -or $line.StartsWith('[')) { continue }
+        $idx = $line.IndexOf('=')
+        if ($idx -gt 0) {
+            $ini[$line.Substring(0, $idx).Trim()] = $line.Substring($idx + 1).Trim()
+        }
+    }
+}
+
+if (-not $PSBoundParameters.ContainsKey('GameDir') -or -not $GameDir) {
+    if ($env:LARP_GAME_DIR) { $GameDir = $env:LARP_GAME_DIR }
+    elseif ($ini['GameDir']) { $GameDir = $ini['GameDir'] }
+}
+if (-not $PSBoundParameters.ContainsKey('Fps') -and $ini['Fps']) {
+    $parsedFps = 0
+    if ([int]::TryParse($ini['Fps'], [ref]$parsedFps) -and ($parsedFps -eq 0 -or ($parsedFps -ge 20 -and $parsedFps -le 240))) {
+        $Fps = $parsedFps
+    }
+}
+if (-not $PSBoundParameters.ContainsKey('Denoiser') -and $ini['Denoiser'] -in @('vanilla', 'reblur', 'rr', 'rr-force')) {
+    $Denoiser = $ini['Denoiser']
+}
+if (-not $PSBoundParameters.ContainsKey('TextureHeapMb') -and $ini['TextureHeapMb'] -in @('auto', '8', '16', '32')) {
+    $TextureHeapMb = $ini['TextureHeapMb']
+}
+if (-not $PSBoundParameters.ContainsKey('SteadyGI') -and $ini['SteadyGI'] -eq '1') {
+    $SteadyGI = $true
+}
+
 function Resolve-CliExe {
     $candidates = @(
+        (Join-Path $RepoRoot 'tequila.exe'),
         (Join-Path $RepoRoot 'dist\faye\tequila.exe'),
         (Join-Path $TargetDir "$TargetTriple\release\tequila.exe"),
         (Join-Path $TargetDir 'release\tequila.exe')
@@ -84,66 +129,80 @@ function Resolve-CliExe {
     return $null
 }
 
-# Build the RTX 3060 6 GB + i7-11800H baseline environment (SPEC.md Visual Parity Contract).
-# LARP_UPSCALER_SCALE expects a numeric scale factor in [0.33, 1.0] (not text preset names):
-# 0.6667 = DLSS Quality (1280x720 -> 1920x1080), 0.58 = DLSS Balanced.
-$upscalerScale = if ($Profile -eq 'balanced') { '0.58' } else { '0.6667' }
+function Resolve-RuntimeRoot {
+    if (Test-Path -LiteralPath (Join-Path $RepoRoot 'tequila.exe') -PathType Leaf) { return $RepoRoot }
+    $staged = Join-Path $RepoRoot 'dist\faye'
+    if (Test-Path -LiteralPath $staged -PathType Container) { return $staged }
+    return $RepoRoot
+}
 
+$RuntimeRoot = Resolve-RuntimeRoot
+$upscalerScale = if ($Profile -eq 'balanced') { '0.58' } else { '0.6667' }
 $FayeLogDir = Join-Path $env:LOCALAPPDATA 'faye\logs'
 
 $fayeEnv = [ordered]@{
-    LARP_ENGINE            = 'native'
-    LARP_GAME_DIR          = $GameDir
-    LARP_RESOLUTION        = '1920x1080'
-    LARP_HDR               = 'off'
-    LARP_FRAME_RATE        = '30'
-    LARP_UPSCALER          = 'dlss'
-    LARP_UPSCALER_SCALE    = $upscalerScale
-    LARP_DLSS_PRESET       = 'k'
-    LARP_FSR4_INT8         = 'off'
-    LARP_FRAME_GENERATION   = 'off'
-    LARP_SHARPENING         = '0.2'
-    LARP_REFLEX             = 'boost'
-    LARP_MIP_BIAS          = 'stable'
-    LARP_TEXTURE_DETAIL    = 'full'
-    LARP_ANISO             = '16'
-    LARP_ANISO_ALL         = '1'
-    # Visual Parity guards (prevent stale settings.ini values from degrading Series S parity).
-    LARP_DRAW_SCALE         = '100%'
-    LARP_CROWD_DENSITY      = '100%'
-    LARP_TRAFFIC_DENSITY    = '100%'
-    LARP_RAY_TRACING        = 'hardware'
+    LARP_ENGINE                     = 'native'
+    LARP_GAME_DIR                   = $GameDir
+    LARP_RESOLUTION                 = '1920x1080'
+    LARP_HDR                        = 'off'
+    LARP_FRAME_RATE                 = $Fps.ToString()
+    LARP_UPSCALER                   = 'dlss'
+    LARP_UPSCALER_SCALE             = $upscalerScale
+    LARP_DLSS_PRESET                = 'k'
+    LARP_FSR4_INT8                  = 'off'
+    LARP_FRAME_GENERATION           = 'off'
+    LARP_SHARPENING                 = '0.2'
+    LARP_REFLEX                     = 'boost'
+    LARP_MIP_BIAS                   = 'stable'
+    LARP_TEXTURE_DETAIL             = 'full'
+    LARP_ANISO                      = '16'
+    LARP_ANISO_ALL                  = '1'
+    # Visual Parity guards (keep full Series S draw/crowd/traffic & hardware RT).
+    LARP_DRAW_SCALE                 = '100%'
+    LARP_CROWD_DENSITY              = '100%'
+    LARP_TRAFFIC_DENSITY            = '100%'
+    LARP_RAY_TRACING                = 'hardware'
     # Phase 1: 6 GB VRAM Survival (5-tier WDDM residency, closed-loop SpillGuard, WDDM reservation,
     # cold/boot-orphan RT demotion, zombie view reaper, steady areas, and 16 GB RAM DXCache trim).
-    LARP_PC_VRAM_6GB_OPT    = '0'
-    LARP_RESIDENCY_PRIORITY = '1'
-    LARP_PC_SPILL_TRIM      = '1'
-    LARP_PC_ADAPTIVE_PACE   = '1'
-    LARP_COLD_RTDS_DEMOTE   = '1'
-    FAYE_STALE_RT_DEMOTE    = '1'
-    FAYE_VRAM_RESERVE       = '1'
-    LARP_REAP_ZOMBIE_VIEWS  = '1'
-    FAYE_STEADY_AREAS       = '1'
-    FAYE_RAM_TRIM           = '1'
-    LARP_RAM_TRIM           = 'driver-cache'
-    FAYE_SPILL_RAM_FLOOR_MB = '512'
-    FAYE_SPACE_COMPACT      = '1'
+    LARP_PC_VRAM_6GB_OPT            = '0'
+    LARP_RESIDENCY_PRIORITY         = '1'
+    LARP_PC_SPILL_TRIM              = '1'
+    LARP_PC_ADAPTIVE_PACE           = '1'
+    LARP_COLD_RTDS_DEMOTE           = '1'
+    FAYE_STALE_RT_DEMOTE            = '1'
+    FAYE_VRAM_RESERVE               = '1'
+    LARP_REAP_ZOMBIE_VIEWS          = '1'
+    FAYE_STEADY_AREAS               = '1'
+    FAYE_RAM_TRIM                   = '1'
+    LARP_RAM_TRIM                   = 'driver-cache'
+    FAYE_SPILL_RAM_FLOOR_MB         = '512'
+    FAYE_SPACE_COMPACT              = '1'
     FAYE_SPACE_SPILL_PHYS_MARGIN_MB = '384'
-    FAYE_SPACE_LOCAL_CAP_MB = $(if ($Denoiser -eq 'reblur') { '1408' } else { '1536' })
-    FAYE_PSO_FLOOR          = '5120'
-    # Phase 2: Zero-Loss GPU, CPU & Frame-Pacing Headroom (30 FPS lock).
-    FAYE_HAND_OVER          = '1'
-    FAYE_HIGH_RES_TIMER     = '1'
-    FAYE_CORE_POLICY        = '1'
-    FAYE_MENU_FPS_CAP       = '30'
-    LARP_PC_STATIC_ANISO    = '1'
-    LARP_CSM_NO_HALFRES     = '1'
-    LARP_RT_STEADY_OBJECTS  = '1'
+    FAYE_PSO_FLOOR                  = '5120'
+    # Phase 2: Zero-Loss GPU, CPU & Frame-Pacing Headroom.
+    FAYE_HAND_OVER                  = '1'
+    FAYE_HIGH_RES_TIMER             = '1'
+    FAYE_CORE_POLICY                = '1'
+    FAYE_MENU_FPS_CAP               = '30'
+    LARP_PC_STATIC_ANISO            = '1'
+    LARP_CSM_NO_HALFRES             = '1'
+    LARP_RT_STEADY_OBJECTS          = '1'
     # Phase 3: Optical Fidelity & Denoising (opt-in Steady GI + BEER + REBLUR).
-    LARP_STEADY_INDIRECT_LIGHT = $(if ($SteadyGI) { '1' } else { '0' })
+    LARP_STEADY_INDIRECT_LIGHT      = $(if ($SteadyGI) { '1' } else { '0' })
 }
 
-$dlssDir = Join-Path $RepoRoot 'dist\faye\dlss'
+if ($TextureHeapMb -ne 'auto') {
+    $fayeEnv['FAYE_TEXTURE_HEAP_MB'] = $TextureHeapMb
+}
+
+# Leave FAYE_SPACE_LOCAL_CAP_MB unset (auto) by default so space.rs enforces 1536/1408 MiB on <=6.25 GiB GPUs
+# and 0 (uncapped) on 8+ GiB GPUs; honor caller overrides when explicitly set.
+$callerLocalCap = [Environment]::GetEnvironmentVariable('FAYE_SPACE_LOCAL_CAP_MB', 'Process')
+if (-not [string]::IsNullOrEmpty($callerLocalCap)) {
+    $fayeEnv['FAYE_SPACE_LOCAL_CAP_MB'] = $callerLocalCap
+}
+
+$dlssDir = Join-Path $RuntimeRoot 'dlss'
 if (-not $env:LARP_DLSS_PATH -and (Test-Path -LiteralPath (Join-Path $dlssDir 'nvngx_dlss.dll') -PathType Leaf)) {
     $fayeEnv['LARP_DLSS_PATH'] = $dlssDir
 }
@@ -160,9 +219,9 @@ switch ($Denoiser) {
         $fayeEnv['FAYE_REBLUR'] = '1'
         $fayeEnv['LARP_REBLUR_HITDIST'] = '1'
         $fayeEnv['LARP_REBLUR_TOKSVIG'] = '1'
-        $reblurDll = Join-Path $RepoRoot 'dist\faye\native\Prosecco-Reblur.dll'
+        $reblurDll = Join-Path $RuntimeRoot 'native\Prosecco-Reblur.dll'
         if (-not (Test-Path -LiteralPath $reblurDll -PathType Leaf)) {
-            Write-Warning "Prosecco-Reblur.dll not found at '$reblurDll'. Run '.\scripts\build-faye.ps1 -Lto thin -SkipCli -Stage' to stage it."
+            Write-Warning "Prosecco-Reblur.dll not found at '$reblurDll'. Drop Prosecco-Reblur.dll into native\ or run with -Denoiser vanilla."
         }
     }
     'rr' {
@@ -177,11 +236,13 @@ switch ($Denoiser) {
 }
 
 # Preserve caller-set process environment overrides (e.g. $env:FAYE_* / $env:LARP_PC_*),
-# unless explicitly forced by a CLI flag (-Profile, -Denoiser, -SteadyGI, -GameDir).
+# unless explicitly forced by a CLI flag (-Profile, -Denoiser, -Fps, -TextureHeapMb, -SteadyGI, -GameDir).
 $cliForced = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-if ($PSBoundParameters.ContainsKey('GameDir')) { [void]$cliForced.Add('LARP_GAME_DIR') }
-if ($PSBoundParameters.ContainsKey('Profile')) { [void]$cliForced.Add('LARP_UPSCALER_SCALE') }
-if ($PSBoundParameters.ContainsKey('SteadyGI')) { [void]$cliForced.Add('LARP_STEADY_INDIRECT_LIGHT') }
+if ($PSBoundParameters.ContainsKey('GameDir'))       { [void]$cliForced.Add('LARP_GAME_DIR') }
+if ($PSBoundParameters.ContainsKey('Profile'))       { [void]$cliForced.Add('LARP_UPSCALER_SCALE') }
+if ($PSBoundParameters.ContainsKey('Fps'))           { [void]$cliForced.Add('LARP_FRAME_RATE') }
+if ($PSBoundParameters.ContainsKey('TextureHeapMb')) { [void]$cliForced.Add('FAYE_TEXTURE_HEAP_MB') }
+if ($PSBoundParameters.ContainsKey('SteadyGI'))      { [void]$cliForced.Add('LARP_STEADY_INDIRECT_LIGHT') }
 if ($PSBoundParameters.ContainsKey('Denoiser')) {
     foreach ($dk in @('LARP_RR', 'LARP_RR_RAW_TITLE', 'FAYE_REBLUR', 'LARP_REBLUR_HITDIST', 'LARP_REBLUR_TOKSVIG')) {
         [void]$cliForced.Add($dk)
@@ -206,7 +267,11 @@ function Invoke-WithFayeEnv([string]$ExePath, [string[]]$CliArgs) {
     $saved = @{}
     foreach ($k in $fayeEnv.Keys) {
         $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
-        [Environment]::SetEnvironmentVariable($k, $fayeEnv[$k], 'Process')
+        if ([string]::IsNullOrEmpty($fayeEnv[$k])) {
+            Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($k, $fayeEnv[$k], 'Process')
+        }
     }
     try {
         & $ExePath @CliArgs
@@ -224,18 +289,32 @@ function Invoke-WithFayeEnv([string]$ExePath, [string[]]$CliArgs) {
     }
 }
 
-Write-Host "=== FAYE v0.1.0 | $Command | profile=$Profile | denoiser=$Denoiser ===" -ForegroundColor Magenta
+function Require-GameDir {
+    if (-not $GameDir) {
+        throw "Game directory not set. Pass -GameDir '<path>', set LARP_GAME_DIR, or save it in faye.ini via Faye.cmd."
+    }
+    $gameExe = Join-Path $GameDir 'game_scarlett_master.exe'
+    if (-not $DryRun -and -not (Test-Path -LiteralPath $gameExe -PathType Leaf)) {
+        throw "game_scarlett_master.exe not found at '$gameExe'. Pass -GameDir or configure it in Faye.cmd."
+    }
+    return $gameExe
+}
+
+Write-Host "=== FAYE v0.1.0 | $Command | profile=$Profile | fps=$Fps | denoiser=$Denoiser ===" -ForegroundColor Magenta
 
 switch ($Command) {
     'config' {
         $cliExe = Resolve-CliExe
-        Write-Host "  Hardware:  i7-11800H (8C/16T) | RTX 3060 Laptop 6 GB (ReBAR ON) | 16 GB RAM | 1080p SDR" -ForegroundColor Yellow
-        Write-Host "  GameDir:   $GameDir ($(if (Test-Path -LiteralPath $GameDir) { 'OK' } else { 'MISSING' }))"
+        $gameState = if (-not $GameDir) { 'NOT SET (pass -GameDir or use Faye.cmd)' } elseif (Test-Path -LiteralPath $GameDir) { 'OK' } else { 'MISSING' }
+        Write-Host "  GameDir:   $(if ($GameDir) { $GameDir } else { '<unset>' }) ($gameState)"
         Write-Host "  CLI Bin:   $(if ($cliExe) { $cliExe } else { 'NOT BUILT (run .\scripts\build-faye.ps1)' })"
         Write-Host "`n  Active Environment Defaults:" -ForegroundColor Cyan
         foreach ($k in $fayeEnv.Keys) {
             $tag = if ($callerOverrides.Contains($k)) { '  [caller override]' } else { '' }
             Write-Host ("    {0,-32} = {1}{2}" -f $k, $fayeEnv[$k], $tag)
+        }
+        if (-not $fayeEnv.Contains('FAYE_SPACE_LOCAL_CAP_MB')) {
+            Write-Host ("    {0,-32} = auto (1536/1408 on <=6.25 GiB, 0 on 8+ GiB)" -f 'FAYE_SPACE_LOCAL_CAP_MB')
         }
         if ($cliExe -and -not $DryRun) {
             Write-Host "`n  Runtime Config Check:" -ForegroundColor Cyan
@@ -246,10 +325,7 @@ switch ($Command) {
     'play' {
         $cliExe = Resolve-CliExe
         if (-not $cliExe) { throw "tequila.exe not found. Run '.\scripts\build-faye.ps1' first." }
-        $gameExe = Join-Path $GameDir 'game_scarlett_master.exe'
-        if (-not $DryRun -and -not (Test-Path -LiteralPath $gameExe -PathType Leaf)) {
-            throw "Game executable not found at '$gameExe'. Pass -GameDir or set LARP_GAME_DIR."
-        }
+        $gameExe = Require-GameDir
         $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
         $logPath = Join-Path $FayeLogDir "faye-$stamp.log"
         if (-not $DryRun) {
@@ -273,6 +349,7 @@ switch ($Command) {
     'precompile' {
         $cliExe = Resolve-CliExe
         if (-not $cliExe) { throw "tequila.exe not found. Run '.\scripts\build-faye.ps1' first." }
+        [void](Require-GameDir)
         $cliArgs = @('prepare-shaders', '--native', $GameDir)
         if ($Jobs -gt 0) { $cliArgs += @('--jobs', $Jobs.ToString()) }
         if ($ExtraArgs) { $cliArgs += $ExtraArgs }
@@ -282,6 +359,7 @@ switch ($Command) {
     'pack' {
         $cliExe = Resolve-CliExe
         if (-not $cliExe) { throw "tequila.exe not found. Run '.\scripts\build-faye.ps1' first." }
+        [void](Require-GameDir)
         Write-Host "  Building/updating native render.pack and shader cache for $GameDir..." -ForegroundColor Cyan
         $cliArgs = @('prepare-shaders', '--native', $GameDir)
         if ($Jobs -gt 0) { $cliArgs += @('--jobs', $Jobs.ToString()) }
