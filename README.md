@@ -10,7 +10,7 @@
   - **Zero-Loss GPU/CPU & Pacing:** J-BOX (`meshtrim.rs`, `hand_over.rs`, CPU scheduler suite), AMER (`hiwait.rs` 400 µs pacer, `corepolicy.rs` D3D EcoQoS isolation, `menucap.rs`), Darner (`tile_balance.rs`).
   - **Series S+ Visuals:** Tequila `v0.8.2` (`16x` static+dynamic AF, `csm_tuning.rs`, `steady_reflections.rs`, `tree_fade.rs`, `288` shaders) + Prosecco-Gated (`BEER + REBLUR` NRD v4.18.0) + Darner (`hair_shadow.rs`, `strands.rs`).
 
-See [SPEC.md](SPEC.md) for the full phased engineering specification, visual parity contract, and verification criteria.
+See [SPEC.md](SPEC.md) for the full phased engineering specification, visual parity contract, and verification criteria, and [PROGRESS.md](PROGRESS.md) for the live phase-by-phase proof-of-work & benchmark ledger.
 
 ## License & Attribution
 Licensed under **GPL-3.0-or-later**. Full upstream credits to Tequila, Prosecco-Gated, J-BOX, Darner, AMER, LMB, Hustler, and upstream LARP are preserved in [ATTRIBUTION.md](ATTRIBUTION.md).
