@@ -33,6 +33,88 @@ use crate::d3d::err;
 use crate::title::get;
 
 pub(crate) const TARGET: u32 = 1;
+/// Cold RT/DS residency demotion thresholds (Prosecco-Gated Wave D2.6.3–D2.7.4):
+/// standalone committed RT/DS textures >= 1 MiB untouched for >= 600 frames (20 s over DXGI budget)
+/// or >= 300 frames (10 s when over physical VRAM) demote `HIGH -> MINIMUM` and atomically promote
+/// back to `HIGH` on first reuse (`Textures::used`). Hysteresis (`COLD_RTDS_MAX_REPROMOTES = 2`)
+/// makes periodically-touched RTs permanently immune after 2 round-trips.
+const COLD_RTDS_FRAMES: u64 = 600;
+const COLD_RTDS_FRAMES_OVER_PHYS: u64 = 300;
+const COLD_RTDS_MIN_BYTES: u64 = 1 << 20;
+const COLD_RTDS_SWEEP_PERIOD: u64 = 60;
+const COLD_RTDS_MAX_REPROMOTES: u8 = 2;
+
+/// Darner stale/boot-orphan RT detection thresholds (unified into `residency_low` + `2x` hysteresis):
+/// proactively demotes duplicate boot frame-sized RTs (`OLD_PICTURE = 1200f`) and overwritten-VA RTs
+/// (`OLD = 3600f`) to `MINIMUM` even before crossing the DXGI budget.
+const STALE_OLD: u64 = 3600;
+const STALE_OLD_PICTURE: u64 = 1200;
+const STALE_SWEEP_PERIOD: u64 = 600;
+const STALE_LATELY: u64 = 600;
+const STALE_PICTURES: usize = 8;
+const STALE_WIDE: u64 = 640;
+
+#[inline]
+fn cold_rtds_idle_frames(phys_overflow_bytes: u64) -> u64 {
+    if phys_overflow_bytes > 0 { COLD_RTDS_FRAMES_OVER_PHYS } else { COLD_RTDS_FRAMES }
+}
+
+fn cold_rtds_demote_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_COLD_RTDS_DEMOTE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+fn stale_rt_demote_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("FAYE_STALE_RT_DEMOTE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StaleEntry {
+    at: u64,
+    bytes: u64,
+    size: [u64; 2],
+    last: u64,
+}
+
+fn stale_rounded(size: [u64; 2]) -> [u64; 2] {
+    size.map(|n| n.next_multiple_of(32))
+}
+
+/// Identifies orphaned/duplicate boot RTs (Darner `stale::over_with`):
+/// - untouched for >= `STALE_OLD_PICTURE` (1200f) and matching an active non-square frame-sized RT group (>= 8 active within 600f), OR
+/// - untouched for >= `STALE_OLD` (3600f) and whose console VA range was overwritten by a newer RT.
+fn stale_boot_candidates(all: &[StaleEntry], now: u64) -> Vec<bool> {
+    let mut sizes: Vec<([u64; 2], usize)> = Vec::new();
+    for l in all.iter().filter(|l| l.size[0] >= STALE_WIDE && l.size[0] != l.size[1] && now.saturating_sub(l.last) < STALE_LATELY) {
+        let r = stale_rounded(l.size);
+        match sizes.iter_mut().find(|(size, _)| *size == r) {
+            Some((_, n)) => *n += 1,
+            None => sizes.push((r, 1)),
+        }
+    }
+    let picture = |l: &StaleEntry| {
+        l.size[0] != l.size[1] && sizes.iter().any(|&(size, n)| size == stale_rounded(l.size) && n >= STALE_PICTURES)
+    };
+    let over = |l: &StaleEntry| {
+        l.at != 0
+            && all.iter().any(|o| {
+                o.last > l.last
+                    && o.at != 0
+                    && o.at < l.at.saturating_add(l.bytes)
+                    && l.at < o.at.saturating_add(o.bytes)
+            })
+    };
+    all.iter()
+        .map(|l| (now.saturating_sub(l.last) >= STALE_OLD_PICTURE && picture(l)) || (now.saturating_sub(l.last) >= STALE_OLD && over(l)))
+        .collect()
+}
 pub(crate) const DEPTH: u32 = 2;
 pub(crate) const UNORDERED: u32 = 4;
 /// `D3D12_RESOURCE_FLAGS` the PC knows of the title's.
@@ -342,6 +424,10 @@ pub(crate) struct Tex {
     pub(crate) rests: bool,
     /// The last frame something used it.
     used: AtomicU64,
+    /// True while a standalone committed RT/DS target is demoted to `MINIMUM` residency priority.
+    residency_low: AtomicBool,
+    /// Number of demote -> repromote round-trips (`>= COLD_RTDS_MAX_REPROMOTES` grants permanent immunity).
+    repromote_count: AtomicU8,
 }
 
 // SAFETY: D3D12 resources are free-threaded.
@@ -1031,16 +1117,24 @@ impl TextureDrops {
         }
     }
 
-    fn release(&self, done: Vec<Gone>) {
+    fn release(&self, done: Vec<Gone>) -> u64 {
         // End weak lookups (overlap, RR) on the usual frame. If a view still owns
         // the texture, it keeps the resource and both twins just as before.
+        let mut retained = 0u64;
         let resources: Vec<_> = done.into_iter()
-            .filter_map(|g| Arc::into_inner(g.tex).map(|t| (t.twins(), t.resource)))
+            .filter_map(|g| match Arc::into_inner(g.tex) {
+                Some(t) => Some((t.twins(), t.resource)),
+                None => {
+                    retained += 1;
+                    None
+                }
+            })
             .map(|(twins, resource)| (resource, twins))
             .collect();
         if !resources.is_empty() {
             self.hand(Release::Resources(resources));
         }
+        retained
     }
 
     fn hand(&self, batch: Release) {
@@ -1126,6 +1220,10 @@ pub(crate) struct Textures {
     held: Mutex<Vec<Held>>,
     /// Is told the numbers of textures that no view is to show any longer.
     outlived: OnceLock<Box<dyn Fn(&HashSet<u32>) -> usize + Send + Sync>>,
+    /// Serializes `HIGH <-> MINIMUM` residency priority transitions on standalone committed RT/DS targets.
+    residency_lock: Mutex<()>,
+    /// Monotonic counter incremented when a retired `Arc<Tex>` survives past `FRAMES` (retained by a view).
+    retained_after_retire: AtomicU64,
 }
 
 #[derive(Default)]
@@ -1146,6 +1244,10 @@ pub(crate) struct Counts {
     twins_went_bytes: AtomicU64,
     /// Places that were made to show nothing, because what they showed was given up long ago ([`HELD`]).
     outlived: AtomicU64,
+    /// Standalone RT/DS targets demoted to `MINIMUM` (cold or boot-orphan) and promoted back to `HIGH`.
+    demoted_rtds: AtomicU64,
+    promoted_rtds: AtomicU64,
+    stale_boot_rtds: AtomicU64,
     /// Textures of the files' kind the game copied into.
     pub(crate) taken_over: AtomicU64,
     pub(crate) bytes: AtomicU64,
@@ -1235,6 +1337,8 @@ impl Textures {
             idle: Mutex::default(),
             held: Mutex::default(),
             outlived: OnceLock::new(),
+            residency_lock: Mutex::new(()),
+            retained_after_retire: AtomicU64::new(0),
         })
     }
 
@@ -1385,6 +1489,11 @@ impl Textures {
             unsafe { resource.GetDesc() }.MipLevels.into()
         };
         self.counts.bytes.fetch_add(own_bytes, Relaxed);
+        if flags & (TARGET | DEPTH) != 0
+            && let Ok(base) = self.cards.device.cast::<ID3D12Device>()
+        {
+            card::stays_resource(&base, &resource, false);
+        }
         let id = self.next.fetch_add(1, Relaxed);
         super::listing::made(id, title.width, title.height, format);
         let tex = Tex {
@@ -1401,7 +1510,9 @@ impl Textures {
             laid: 0,
             presented: AtomicBool::new(false),
             rests: false,
-            used: AtomicU64::new(0),
+            used: AtomicU64::new(self.frame.load(Relaxed)),
+            residency_low: AtomicBool::new(false),
+            repromote_count: AtomicU8::new(0),
         };
         self.name(&tex, std::iter::once(&tex.resource));
         if let Some(twins) = tex.twins() {
@@ -2069,8 +2180,119 @@ impl Textures {
         let now = self.frame.load(Relaxed);
         // (Written only when it changes: many threads ask for the same ones.)
         if t.used.load(Relaxed) != now {
-            t.used.store(now, Relaxed);
+            t.used.store(now, SeqCst);
         }
+        if t.residency_low.load(SeqCst) {
+            self.promote_rtds(t);
+        }
+    }
+
+    #[cold]
+    fn promote_rtds(&self, t: &Tex) {
+        let _guard = self.residency_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if t.residency_low.swap(false, SeqCst)
+            && let Ok(base) = self.cards.device.cast::<ID3D12Device>()
+        {
+            card::stays_resource(&base, &t.resource, false);
+            t.repromote_count.fetch_add(1, Relaxed);
+            self.counts.promoted_rtds.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// Demotes standalone committed RT/DS targets (`>= COLD_RTDS_MIN_BYTES`) untouched for at least `min_idle_frames`
+    /// from `HIGH` to `MINIMUM` residency priority so WDDM evicts cold targets ahead of `LOW` streamed world textures.
+    fn demote_cold_rtds(&self, now: u64, min_idle_frames: u64) -> usize {
+        let candidates: Vec<Arc<Tex>> = {
+            let live = self.live.read().unwrap_or_else(|e| e.into_inner());
+            live.by_object
+                .values()
+                .filter(|t| {
+                    t.flags & (TARGET | DEPTH) != 0
+                        && t.own_bytes >= COLD_RTDS_MIN_BYTES
+                        && !t.residency_low.load(Relaxed)
+                        && t.repromote_count.load(Relaxed) < COLD_RTDS_MAX_REPROMOTES
+                        && now.saturating_sub(t.used.load(Relaxed)) >= min_idle_frames
+                })
+                .cloned()
+                .collect()
+        };
+        self.apply_demotion(candidates, now, min_idle_frames, false)
+    }
+
+    /// Proactively demotes Darner-detected orphaned/duplicate boot RTs (`OLD_PICTURE = 1200f` / `OLD = 3600f`)
+    /// to `MINIMUM` residency priority even before crossing the DXGI budget, sharing the same `residency_low` +
+    /// `2x` repromote hysteresis state as `demote_cold_rtds` so they never double-demote or ping-pong.
+    fn demote_stale_boot_rtds(&self, now: u64) -> usize {
+        let snapshot: Vec<(Arc<Tex>, StaleEntry)> = {
+            let addrs: Map<usize, u64> = self
+                .targets
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(&at, &obj)| (obj, at))
+                .collect();
+            let live = self.live.read().unwrap_or_else(|e| e.into_inner());
+            live.by_object
+                .iter()
+                .filter(|(_, t)| t.flags & (TARGET | DEPTH) != 0 && t.own_bytes >= COLD_RTDS_MIN_BYTES)
+                .map(|(&obj, t)| {
+                    let entry = StaleEntry {
+                        at: addrs.get(&obj).copied().unwrap_or(0),
+                        bytes: t.own_bytes,
+                        size: [t.title.width, u64::from(t.title.height)],
+                        last: t.used.load(Relaxed),
+                    };
+                    (Arc::clone(t), entry)
+                })
+                .collect()
+        };
+        if snapshot.is_empty() {
+            return 0;
+        }
+        let entries: Vec<StaleEntry> = snapshot.iter().map(|(_, e)| *e).collect();
+        let flags = stale_boot_candidates(&entries, now);
+        let candidates: Vec<Arc<Tex>> = snapshot
+            .into_iter()
+            .zip(flags)
+            .filter_map(|((t, _), stale)| {
+                (stale
+                    && !t.residency_low.load(Relaxed)
+                    && t.repromote_count.load(Relaxed) < COLD_RTDS_MAX_REPROMOTES)
+                    .then_some(t)
+            })
+            .collect();
+        self.apply_demotion(candidates, now, STALE_OLD_PICTURE, true)
+    }
+
+    fn apply_demotion(&self, candidates: Vec<Arc<Tex>>, now: u64, min_idle_frames: u64, is_stale_boot: bool) -> usize {
+        if candidates.is_empty() {
+            return 0;
+        }
+        let Ok(base) = self.cards.device.cast::<ID3D12Device>() else { return 0 };
+        let _guard = self.residency_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut demoted = 0usize;
+        for t in candidates {
+            if !t.residency_low.swap(true, SeqCst) {
+                // Dekker SeqCst double-check: if a render thread touched `t` concurrently, keep it `HIGH`.
+                if now.saturating_sub(t.used.load(SeqCst)) < min_idle_frames {
+                    t.residency_low.store(false, SeqCst);
+                    continue;
+                }
+                card::minimum_priority_resource(&base, &t.resource);
+                self.counts.demoted_rtds.fetch_add(1, Relaxed);
+                if is_stale_boot {
+                    self.counts.stale_boot_rtds.fetch_add(1, Relaxed);
+                }
+                demoted += 1;
+            }
+        }
+        demoted
+    }
+
+    /// Monotonic count of retired `Arc<Tex>` instances still externally retained past the `FRAMES` grace window.
+    #[allow(dead_code)]
+    pub(crate) fn retained_after_retire(&self) -> u64 {
+        self.retained_after_retire.load(Relaxed)
     }
 
     /// Whether the object's texture is still the one with this number. (No use of it.)
@@ -2189,8 +2411,15 @@ impl Textures {
             self.held.lock().unwrap_or_else(|e| e.into_inner()).extend(held.map(|g| Held { frame: now, id: g.tex.id, tex: Arc::downgrade(&g.tex), told: false }));
         }
         // Only ordinary frame retirement is deferred. make_room_at frees immediately.
-        if !done.is_empty() && let Some(drops) = &self.drops {
-            drops.release(done);
+        if !done.is_empty() {
+            let retained = if let Some(drops) = &self.drops {
+                drops.release(done)
+            } else {
+                done.into_iter().filter(|g| Arc::strong_count(&g.tex) > 1).count() as u64
+            };
+            if retained > 0 {
+                self.retained_after_retire.fetch_add(retained, Relaxed);
+            }
         }
         if !idle.is_empty() && let Some(drops) = &self.drops {
             drops.hand(Release::Twins(idle));
@@ -2198,6 +2427,15 @@ impl Textures {
         self.trim(now, limit::pressure());
         if now % REST_LOOK == 0 {
             self.rest(now);
+        }
+        if card::residency_priority_on() {
+            if cold_rtds_demote_on() && now.is_multiple_of(COLD_RTDS_SWEEP_PERIOD) && card::over_budget_bytes() > 0 {
+                let min_idle = cold_rtds_idle_frames(card::physical_overflow_bytes());
+                self.demote_cold_rtds(now, min_idle);
+            }
+            if stale_rt_demote_on() && now >= STALE_OLD_PICTURE && now.is_multiple_of(STALE_SWEEP_PERIOD) {
+                self.demote_stale_boot_rtds(now);
+            }
         }
     }
 
@@ -3515,6 +3753,54 @@ mod tests {
         }
         assert!(asked_to_rest(Some("1")) && asked_to_rest(Some("on")) && asked_to_rest(Some(" true ")));
         assert!(!asked_to_rest(None) && !asked_to_rest(Some("")) && !asked_to_rest(Some("0")) && !asked_to_rest(Some(" 0 ")));
+    }
+
+    #[test]
+    fn cold_rtds_and_stale_boot_demotion_share_hysteresis_without_debug_complaints() {
+        let Some(gpu) = Gpu::get() else { return };
+        let all = Textures::with_async_drop(&gpu.device, false).unwrap();
+        let shape = words(3, 1024, 1024, 1, 1, 28, 1, TARGET);
+        let cold_rt = all.of(0x1000, &shape).unwrap();
+        assert!(cold_rt.own_bytes >= COLD_RTDS_MIN_BYTES && !cold_rt.residency_low.load(Relaxed));
+
+        // 1. Over-physical threshold drops from 600f to 300f.
+        assert_eq!(cold_rtds_idle_frames(0), COLD_RTDS_FRAMES);
+        assert_eq!(cold_rtds_idle_frames(1), COLD_RTDS_FRAMES_OVER_PHYS);
+
+        // 2. First demote after COLD_RTDS_FRAMES idle -> MINIMUM; touch promotes back to HIGH (repromote_count = 1).
+        let now1 = all.frame.fetch_add(COLD_RTDS_FRAMES + 5, Relaxed) + COLD_RTDS_FRAMES + 5;
+        assert_eq!(all.demote_cold_rtds(now1, COLD_RTDS_FRAMES), 1);
+        assert!(cold_rt.residency_low.load(Relaxed));
+        all.used(&cold_rt);
+        assert!(!cold_rt.residency_low.load(Relaxed));
+        assert_eq!(cold_rt.repromote_count.load(Relaxed), 1);
+
+        // 3. Second demote/repromote reaches COLD_RTDS_MAX_REPROMOTES (2) -> permanently immune to further demotion.
+        let now2 = all.frame.fetch_add(COLD_RTDS_FRAMES + 5, Relaxed) + COLD_RTDS_FRAMES + 5;
+        assert_eq!(all.demote_cold_rtds(now2, COLD_RTDS_FRAMES), 1);
+        all.used(&cold_rt);
+        assert_eq!(cold_rt.repromote_count.load(Relaxed), COLD_RTDS_MAX_REPROMOTES);
+        let now3 = all.frame.fetch_add(COLD_RTDS_FRAMES + 5, Relaxed) + COLD_RTDS_FRAMES + 5;
+        assert_eq!(all.demote_cold_rtds(now3, COLD_RTDS_FRAMES), 0);
+
+        // 4. Stale boot-orphan detection catches duplicate frame-sized boot RT and overwritten-VA RT.
+        let now_stale = 10 * STALE_OLD;
+        let mut entries: Vec<StaleEntry> = (0..STALE_PICTURES)
+            .map(|i| StaleEntry { at: (i as u64 + 1) << 28, bytes: 16 << 20, size: [1920, 1080], last: now_stale - 10 })
+            .collect();
+        // Duplicate boot RT (rounded 1920x1088 matches 1920x1080, untouched >= 1200f):
+        entries.push(StaleEntry { at: 0x9_0000_0000, bytes: 16 << 20, size: [1920, 1088], last: now_stale - STALE_OLD_PICTURE });
+        // Overwritten-VA RT (untouched >= 3600f, same VA as a newer RT):
+        entries.push(StaleEntry { at: 1 << 28, bytes: 16 << 20, size: [512, 512], last: now_stale - STALE_OLD });
+        // Active square shadow map (untouched >= 1200f, not overwritten, square -> NOT stale):
+        entries.push(StaleEntry { at: 0xA_0000_0000, bytes: 16 << 20, size: [2048, 2048], last: now_stale - STALE_OLD_PICTURE });
+        let stale = stale_boot_candidates(&entries, now_stale);
+        assert!(stale[..STALE_PICTURES].iter().all(|&s| !s));
+        assert!(stale[STALE_PICTURES], "duplicate frame-sized boot RT must be marked stale");
+        assert!(stale[STALE_PICTURES + 1], "overwritten-VA RT must be marked stale");
+        assert!(!stale[STALE_PICTURES + 2], "square shadow map must not be marked stale");
+
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 
     fn cases_first() -> [u32; 14] {
