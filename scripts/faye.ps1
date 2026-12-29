@@ -125,6 +125,7 @@ $fayeEnv = [ordered]@{
     FAYE_RAM_TRIM           = '1'
     LARP_RAM_TRIM           = 'driver-cache'
     FAYE_SPILL_RAM_FLOOR_MB = '512'
+    FAYE_SPACE_SPILL_PHYS_MARGIN_MB = '256'
     FAYE_PSO_FLOOR          = '5120'
     # Phase 2: Zero-Loss GPU, CPU & Frame-Pacing Headroom (30 FPS lock).
     FAYE_HAND_OVER          = '1'

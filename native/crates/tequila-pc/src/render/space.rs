@@ -184,10 +184,24 @@ const SPILLS: u64 = 8 << 30;
 /// How old the look at the card's memory may be that decides where new buffers go.
 const LOOKED: Duration = Duration::from_millis(50);
 
+/// Physical GDDR6 headroom margin (in MiB) preserved when `LARP_PC_SPILL_TRIM=1` is active.
+/// `FAYE_SPACE_SPILL_PHYS_MARGIN_MB=0` disables physical-headroom placement and restores the
+/// legacy DXGI-budget margin (`card::trim_short`).
+fn space_spill_phys_margin_mb() -> u64 {
+    static MB: OnceLock<u64> = OnceLock::new();
+    *MB.get_or_init(|| {
+        std::env::var("FAYE_SPACE_SPILL_PHYS_MARGIN_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(256)
+    })
+}
+
 /// What a small card really has left for buffers. [`Pressure::Tight`] says when caches go: with generated pictures from 1 GiB of free memory on, and until
 /// there are 1.25 GiB again. Such cards spend whole sessions between the two, and every new buffer went beside the card then, to be read over the bus for as
 /// long as it lived, with 0.8 to 1.2 GiB free. So buffers go by what is left: they stay on the card while it does not become short by them
-/// ([`card::trim_short`] without its additions for caches). `LARP_PC_LOW_VRAM_OPT=0`: by the pressure alone, as before.
+/// ([`card::trim_short`] without its additions for caches, or physical GDDR6 headroom up to `physical - FAYE_SPACE_SPILL_PHYS_MARGIN_MB` when
+/// closed-loop `SpillGuard` is active and `strayed == 0`). `LARP_PC_LOW_VRAM_OPT=0`: by the pressure alone, as before.
 struct LocalRoom {
     on: bool,
     looked: Mutex<Option<Instant>>,
@@ -223,11 +237,25 @@ impl LocalRoom {
         self.room.store(room, Relaxed);
     }
 
+    /// Pure placement check for whether one more `HEAP` fits on the card without tripping spill.
+    /// When closed-loop `SpillGuard` (`spill_trim_on`) is active and `phys_margin_mb > 0` and
+    /// `physical > room`, `space` buffers may stay in local GDDR6 up to `physical - phys_margin_mb`
+    /// as long as `room != 0` (which `look()` immediately zeroes if WDDM evictions occur).
+    fn fits_for(used: u64, room: u64, physical: u64, spill_trim_on: bool, phys_margin_mb: u64) -> bool {
+        if room == 0 {
+            return false;
+        }
+        if spill_trim_on && phys_margin_mb > 0 && physical > room {
+            return used.saturating_add(phys_margin_mb << 20) <= physical;
+        }
+        !card::trim_short(false, used, room, false, false)
+    }
+
     /// Whether one more heap leaves the card enough. What was made since the last look counts: hundreds of MiB can come in one frame.
     fn fits(&self, local: u64) -> bool {
         let room = self.room.load(Relaxed);
         let used = self.used.load(Relaxed).saturating_add(local.saturating_sub(self.local.load(Relaxed))).saturating_add(HEAP);
-        room != 0 && !card::trim_short(false, used, room, false, false)
+        Self::fits_for(used, room, card::physical_vram_bytes(), card::spill_trim_on(), space_spill_phys_margin_mb())
     }
 
     /// The pressure by which buffers are placed.
@@ -1883,6 +1911,17 @@ impl Space {
         self.local_room.pressure(self.stock_pressure(), self.bytes_on_card())
     }
 
+    /// The pressure governing `Reserve::current(...)` (heap retention and worker ahead-making).
+    /// On `<= 8 GiB` cards with closed-loop `SpillGuard` (`LARP_PC_SPILL_TRIM=1`), `stock_pressure()`
+    /// stays at `Pressure::Tight` because `capacity <= SPILLS`, which sets `Reserve::immediate = true`
+    /// and destroys every empty heap on frame 0. When `LocalRoom` confirms physical headroom
+    /// (`self.pressure() != Pressure::Tight`), honor that relaxed pressure so idle heaps stay cached
+    /// for `KEPT_SHORT` (1.5 s) and `take_recyclable_gone` can recycle local heaps in place.
+    fn reserve_pressure(&self) -> Pressure {
+        let p = self.pressure();
+        if card::spill_trim_on() && p != Pressure::Tight { p } else { self.stock_pressure() }
+    }
+
     /// A heap was made on the card: counts it if the pressure alone would have had it elsewhere.
     fn stayed(&self) {
         if self.stock_pressure() == Pressure::Tight && self.pressure() != Pressure::Tight {
@@ -1925,7 +1964,7 @@ impl Space {
                 self.counts.given_back.fetch_add(GRANULE, Relaxed);
             }
         }
-        let mut reserve = Reserve::current(self.stock_pressure());
+        let mut reserve = Reserve::current(self.reserve_pressure());
         // Do not dismantle the worker's startup stock while it is still preparing the first world.
         if reserve.immediate && now < 150 && self.worker.load(Acquire) && !super::frames::world_drawn() && limit::pressure() != Pressure::Tight {
             reserve.immediate = false;
@@ -2028,7 +2067,7 @@ impl Space {
             let mut b = self.lock();
             let mut room = None;
             loop {
-                let refill = self.refill(&b, Reserve::current(self.stock_pressure()));
+                let refill = self.refill(&b, Reserve::current(self.reserve_pressure()));
                 if refill == Some(true) && room.is_none() {
                     // Keep DXGI queries off the backing lock. Recheck demand once we have it again.
                     drop(b);
@@ -2327,7 +2366,7 @@ impl Space {
             }
         }
         self.map(b, runs.0).map_err(|why| undo(b, &fresh, why))?;
-        if self.worker.load(Acquire) && self.refill(b, Reserve::current(self.stock_pressure())).is_some() {
+        if self.worker.load(Acquire) && self.refill(b, Reserve::current(self.reserve_pressure())).is_some() {
             self.called.notify_one();
         }
         self.counts.backed.fetch_add(fresh.len() as u64 * GRANULE, Relaxed);
@@ -3534,7 +3573,7 @@ mod tests {
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         // So many stay in any case: they are used by something, and let go at the end only.
-        let reserve = Reserve::current(space.stock_pressure());
+        let reserve = Reserve::current(space.reserve_pressure());
         let keep = reserve.spare;
         let spare = 60u64 << 30;
         space.hold(spare, keep as u64 * HEAP).expect("held");
@@ -4010,6 +4049,22 @@ mod tests {
     }
 
     #[test]
+    fn local_room_uses_physical_headroom_when_spill_trim_active_and_trips_on_eviction() {
+        let room = 5_226 * MIB;
+        let physical = 5_994 * MIB;
+        // RTX 3060 6 GB with SpillGuard active + 256 MiB physical margin -> fits up to 5,738 MiB.
+        assert!(LocalRoom::fits_for(4_900 * MIB, room, physical, true, 256));
+        assert!(LocalRoom::fits_for(5_738 * MIB, room, physical, true, 256));
+        assert!(!LocalRoom::fits_for(5_739 * MIB, room, physical, true, 256));
+        // Any WDDM eviction zeroes `room` in `LocalRoom::look()`, which must immediately trip spill.
+        assert!(!LocalRoom::fits_for(4_000 * MIB, 0, physical, true, 256));
+        // Kill-switch (`FAYE_SPACE_SPILL_PHYS_MARGIN_MB=0` or `LARP_PC_SPILL_TRIM=0`) restores legacy DXGI margin.
+        assert!(!LocalRoom::fits_for(4_900 * MIB, room, physical, true, 0));
+        assert!(!LocalRoom::fits_for(4_900 * MIB, room, physical, false, 256));
+        assert!(LocalRoom::fits_for(4_000 * MIB, room, physical, false, 256));
+    }
+
+    #[test]
     fn large_cards_keep_their_stock_until_they_are_all_but_full() {
         use Pressure::*;
         let of = |card, used, room| stock_pressure(true, Tight, card, [used, room], 0);
@@ -4097,7 +4152,7 @@ mod tests {
         // (The rounds of that thread, one by one.)
         let work = || while space.round(false).expect("a round") {};
         work();
-        let reserve = Reserve::current(space.stock_pressure());
+        let reserve = Reserve::current(space.reserve_pressure());
         let low = (reserve.low as u64 * GRANULE).div_ceil(HEAP);
         assert_eq!(now(), [low, 0, 0]);
         // Whoever takes no more than is there makes nothing; what was taken is made up for. Who takes more makes the rest themselves.
