@@ -99,26 +99,26 @@
 ## 3. Detailed Phase & Session Receipts
 
 ### Live Gameplay Session 4D — Faye Phase 3b `LARP_FRAME_RATE=60` A/B (`50ede36`, `-Denoiser vanilla`, 2026-12-29)
-- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-181449-native.log` (`6,514` gameplay frames, `~4.7 min`, `0` crashes, `0` panics, `avg 7,374` / `max 13,674` draws/frame; `30.2%` Extreme — heavier than both 4A and Tequila 0.8.2).
+- **Log:** `%LOCALAPPDATA%\faye\logs\faye-20261229-181449-native.log` (`6,514` gameplay frames, `~4.7 min`, `0` crashes, `0` panics, `avg 7,374` / `max 13,674` draws/frame; `30.2%` Extreme — heavier than both 4A and Tequila 0.8.2).
 - **Config:** Full uncut Series S visuals + `$env:LARP_FRAME_RATE='60'` (matching Tuned Tequila 0.8.2's `60` cap, while keeping all 7 RT/shadow/volumetrics/particle/POM/water settings ON/medium).
 - **Beat Tuned Tequila 0.8.2 Across Every Real Band:** Median `22.85` vs `21.50` (`+1.35 FPS`), Normal `29.45` (`58.2 ms` p99) vs `29.41` (`62.3 ms`), Heavy **`23.08`** vs `21.44` (`+1.64 FPS`), Extreme **`19.27`** vs `17.91` (`+1.36 FPS`), Median p99 **`60.8 ms`** vs `67.4 ms`, Longs **`56.8`** vs `214.2 / 10kf` (`-73.5%`, `3.8x` smoother), `space` spilled `384` vs `437 MiB` (`507` compacted / `31 MiB`), `0` PSO evictions (`504 ms` wait), `shown` `2.57` vs `2.95 ms`.
 - **Thermal Takeaway (`4A` 30-cap vs `4D` 60-cap):** Capping at `30 FPS` (`4A`) keeps the 6 GB laptop GPU cooler during Light scenes, yielding `+1.23 FPS` Heavy (`24.31` vs `23.08`), `+0.79 FPS` Extreme (`20.06` vs `19.27`), `0.0%` vs `2.8%` `>5.85G`, and almost half the longs (`30.0` vs `56.8 / 10kf`).
 
 ### Live Gameplay Session 4C — Faye Phase 3b `FAYE_TEXTURE_HEAP_MB=8` A/B (`50ede36`, `-Denoiser vanilla`, 2026-12-29)
-- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-174645-native.log` (`8,128` total / `6,891` gameplay frames, `~4.8 min`, `0` crashes, `0` panics, `avg 7,015` / `max 11,806` draws/frame; `29.8%` Extreme).
+- **Log:** `%LOCALAPPDATA%\faye\logs\faye-20261229-174645-native.log` (`8,128` total / `6,891` gameplay frames, `~4.8 min`, `0` crashes, `0` panics, `avg 7,015` / `max 11,806` draws/frame; `29.8%` Extreme).
 - **Config:** Identical to 4A (`-Denoiser vanilla`, `LOCAL_CAP=1536`, `MARGIN=384`) + `$env:FAYE_TEXTURE_HEAP_MB='8'`.
 - **FPS by Draw Band:** Light (`<4k`): `28.62 FPS` (`45.2 ms` p99) · Normal (`4k–6k`): `27.27 FPS` (`50.6 ms` p99) · Heavy (`6k–8.5k`): `23.93 FPS` (`61.2 ms` p99) · Extreme (`8.5k+`): `19.82 FPS` (`69.3 ms` p99).
 - **VRAM & Subsystems:** Peak `5,911 MiB` (within **1 MiB** of 4A's `5,910 MiB`!), **`0.0% > 5.85 GiB`**, `files` = `1,174–1,322 MiB` across `94–110` heaps (`62–101` free; `-40%` defrag copy churn: `2,959` vs `4,924 MiB`), `space` = `1,726 MiB` local / `337 MiB` spilled (`0` spill fallbacks, **`585` compacted (`36 MiB`)**, `91.5%` dense), `pipelines` = `256` gone, `longs` = `16` (`23.2 / 10kf`), p99 `59.3 ms`. **Decision:** Keep `16 MiB` default (higher FPS in every band, half as many `ID3D12Heap` objects), keep `FAYE_TEXTURE_HEAP_MB=8` as documented opt-in.
 
 ### Live Gameplay Session 4B — Faye Phase 3b (`50ede36`, `-Denoiser reblur`, 2026-12-29)
-- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-173439-native.log` (`7,528` total / `6,487` gameplay frames, `~5.2 min`, `0` crashes, `0` panics, `avg 6,713` / `max 13,244` draws/frame — identical Vice City safe house → driving → hideout combat → explosions → getaway route).
+- **Log:** `%LOCALAPPDATA%\faye\logs\faye-20261229-173439-native.log` (`7,528` total / `6,487` gameplay frames, `~5.2 min`, `0` crashes, `0` panics, `avg 6,713` / `max 13,244` draws/frame — identical Vice City safe house → driving → hideout combat → explosions → getaway route).
 - **Config:** DLSS Quality K (`0.667`, `-0.585` mip, `0.2` RCAS), `-Denoiser reblur` (`V715_BEER_PERFORMANCE` + `V716_REBLUR` `traced+toksvig`, `0` skips/errors), `FAYE_SPACE_COMPACT=1`, `FAYE_SPACE_LOCAL_CAP_MB=1408`, `FAYE_SPACE_SPILL_PHYS_MARGIN_MB=384`.
 - **FPS by Draw Band:** Light (`<4k`, `24.5%`): **`27.22 FPS`** (`51.1 ms` p99) · Normal (`4k–6k`, `27.9%`): **`24.23 FPS`** (`65.4 ms` p99) · Heavy (`6k–8.5k`, `24.7%`): **`20.57 FPS`** (`69.9 ms` p99) · Extreme (`8.5k+`, `22.9%`): **`15.87 FPS`** (`83.7 ms` p99).
 - **FPS by VRAM Band:** `< 5.23 GiB` (`5.8%`): **`25.49 FPS`** · `5.23–5.85 GiB` (`84.1%`): **`22.50 FPS`** (`66.8 ms` p99) · `> 5.85 GiB` (`10.1%`, down from `79.5%` in 3B!): `17.28 FPS`.
 - **Subsystem Counters:** `space` = **`1,670 MiB`** local (`2,452` total peak), `439–454 MiB` spilled (`51` fallbacks), `1,658 MiB` live in `1,799 MiB` dealt (**`92.2%` dense**, `115` `<50%` heaps at end, **`242` compacted (`15 MiB`)**, `1,713` went back, `lock_max_us = 0`); `textures` = `1,673 MiB`; `files` = `1,312 MiB` (`1,126` live, `185` free, `0` beside); `pipelines` = `1,280` gone; `SpillGuard` = `4` trims (`0–8 MiB` freed); driver threads `0.0 ms/s`; `longs` = **`14`** (`21.6 / 10kf`, `-87.7%` vs 3B!).
 
 ### Live Gameplay Session 4A — Faye Phase 3b (`50ede36`, `-Denoiser vanilla`, 2026-12-29)
-- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-172449-native.log` (`8,728` total / `7,660` gameplay frames, `~5.2 min`, `0` crashes, `0` panics, `avg 6,961` / `max 12,160` draws/frame).
+- **Log:** `%LOCALAPPDATA%\faye\logs\faye-20261229-172449-native.log` (`8,728` total / `7,660` gameplay frames, `~5.2 min`, `0` crashes, `0` panics, `avg 6,961` / `max 12,160` draws/frame).
 - **Config:** DLSS Quality K (`0.667`, `-0.585` mip, `0.2` RCAS), `-Denoiser vanilla`, `FAYE_SPACE_COMPACT=1`, `FAYE_SPACE_LOCAL_CAP_MB=1536`, `FAYE_SPACE_SPILL_PHYS_MARGIN_MB=384`.
 - **FPS by Draw Band (All-Time Faye Records):** Light (`<4k`, `13.4%`): **`29.22 FPS`** (`44.5 ms` p99) · Normal (`4k–6k`, `29.2%`): **`28.02 FPS`** (`61.7 ms` p99; `29.8 FPS` / `41.8 ms` p99 at min 4!) · Heavy (`6k–8.5k`, `31.4%`): **`24.31 FPS`** (`61.4 ms` p99) · Extreme (`8.5k+`, `26.0%`): **`20.06 FPS`** (`69.6 ms` p99; `22.1 FPS` / `59.9 ms` p99 / `0` longs at `9,629` draws!).
 - **FPS by VRAM Band:** `< 5.23 GiB` (`10.5%`): **`27.03 FPS`** (`57.8 ms` p99) · `5.23–5.85 GiB` (`89.5%`): **`24.70 FPS`** (`62.7 ms` p99) · **`> 5.85 GiB`: `0.0%` (ZERO FRAMES!)** (peak `5,910 MiB`, avg `5,609 MiB`).
@@ -136,7 +136,7 @@
   - Verified fresh `dist\faye\native\tequila_native.dll` (`31,265,280` B, `17:19:16`), untouched `render.pack` (`1,086,859,020` B), SHA-256 verified `Prosecco-Reblur.dll` (`2,761,216` B), `nvngx_dlss.dll` (`58,956,912` B), and `scripts/faye.ps1 config -DryRun` + `[caller override]` preservation.
 
 ### Live Gameplay Session 3B — Faye Phase 3 (`4276656`, `-Denoiser reblur`, 2026-12-29)
-- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-162734-native.log` (`6,928` total / `5,887` gameplay frames, `~5.5 min`, `0` crashes, `0` panics, `avg 7,010` / `max 11,650` draws/frame — identical Vice City route to 3A).
+- **Log:** `%LOCALAPPDATA%\faye\logs\faye-20261229-162734-native.log` (`6,928` total / `5,887` gameplay frames, `~5.5 min`, `0` crashes, `0` panics, `avg 7,010` / `max 11,650` draws/frame — identical Vice City route to 3A).
 - **Config:** DLSS Quality K (`0.667`, `-0.585` mip, `0.2` RCAS), **`-Denoiser reblur`** (`V715_BEER_PERFORMANCE` `reflection_quality=high` + `V716_REBLUR` NRD v4.18.0 `traced+toksvig`, `0` skips/errors), `FAYE_SPACE_SPILL_PHYS_MARGIN_MB=256`.
 - **FPS by VRAM Band (Clean A/B vs 3A):**
   - `< 5.23 GiB` (`6.3%`, `373 f`, `3,340` draws): **`26.24 FPS`** (`47.8 ms` p99).
@@ -145,7 +145,7 @@
 - **Subsystem Counters:** `space` = `2,049 MiB` local (`2,482` peak, `633` kept on card), `106 MiB` spilled (`0` fallbacks), `1,845 MiB` dealt holding `~1,380 MiB` live (`218–277` heaps `<50%` full = `~470 MiB` dead slack, `0` recycled); `textures` = `1,846 MiB` (`+54 MiB` vs 3A; `179` demoted / `133` promoted); `files` = `1,232 MiB`; `pipelines` = `768` gone (`902 ms` wait); `SpillGuard` = `8` trims (`0–12 MiB` freed); CPU `recording` = `22.5 ms` med.
 
 ### Live Gameplay Session 3A — Faye Phase 2b (`4276656`, `-Denoiser vanilla`, 2026-12-29)
-- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-161507-native.log` (`7,528` total / `6,309` gameplay frames, `~5.8 min`, `0` crashes, `0` panics, `avg 7,079` / `max 11,577` draws/frame).
+- **Log:** `%LOCALAPPDATA%\faye\logs\faye-20261229-161507-native.log` (`7,528` total / `6,309` gameplay frames, `~5.8 min`, `0` crashes, `0` panics, `avg 7,079` / `max 11,577` draws/frame).
 - **Config:** DLSS Quality K (`0.667`, `-0.585` mip, `0.2` RCAS), `-Denoiser vanilla`, `FAYE_SPACE_SPILL_PHYS_MARGIN_MB=256`, `NtGetNextThread` `corepolicy`, `menucap=30`.
 - **FPS by VRAM Band (Decisive A/B Proof):**
   - `< 5.23 GiB` (`9.1%`, `572 f`, `5,404` draws): **`28.55 FPS`** (`41.7 ms` p99).
@@ -164,7 +164,7 @@
   - `cargo test --locked -p tequila-pc --lib` (11 targeted Phase 2b+3 tests on RTX 3060 `ID3D12Device14` with `TEQUILA_D3D_DEBUG=1` + live `PROSECCO_TEST_NRD_DLL`) -> **11/11 PASS in 1.14 s, 0 D3D12 Debug Layer complaints** (on top of Dev's `892/892` workspace + `70/70` RTX 3060 tests).
 
 ### Live Gameplay Session #2 — Faye Phase 1b + Phase 2 (`d18161e`, 2026-12-29)
-- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-152046-native.log` (`15,328` total / `14,097` gameplay frames, `~11.5 min`, `0` crashes, `0` panics, `avg 7,711` / `max 13,711` draws/frame).
+- **Log:** `%LOCALAPPDATA%\faye\logs\faye-20261229-152046-native.log` (`15,328` total / `14,097` gameplay frames, `~11.5 min`, `0` crashes, `0` panics, `avg 7,711` / `max 13,711` draws/frame).
 - **Upscaler Actual:** Real **NVIDIA DLSS Quality Preset `K`** (`0.667`, sampler mip bias **`-0.585`**, `0.2` RCAS sharpening) — confirmed noticeably cleaner than Session #1.
 - **FPS by Draw Band (vs Session #1):** Light (`<4k`): **`28.14`** *(+1.13)* · Normal (`4k–6k`): **`24.54`** *(+2.51)* · Heavy (`6k–8.5k`): **`20.56`** *(+1.06)* · Extreme (`8.5k+`): **`17.72`** *(+0.20, 31.6% of frames vs 15.4% in S1)*.
 - **FPS by VRAM Band:** `< 5.23 GiB`: **`27.56 FPS`** (`65.1 ms` p99, `4,330` draws, `8.7%`) · `5.23–5.85 GiB`: **`20.49 FPS`** (`78.5 ms` p99, `7,947` draws, `91.3%`) · `> 5.85 GiB`: **`0.0%` of frames** (`max 5,730 MiB`!).
@@ -185,7 +185,7 @@
   - `cargo test --locked -p tequila-pc --lib` (9 targeted Phase 1b+2 tests on RTX 3060 with `TEQUILA_D3D_DEBUG=1`) -> **9/9 PASS in 1.54 s, 0 D3D12 Debug Layer complaints** (on top of Dev's `892/892` workspace + `96/96` RTX 3060 + `8/8` kill-switch parity runs).
 
 ### Live Gameplay Session #1 — Faye Phase 1 (`f068c7b`, 2026-12-29)
-- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-134542-native.log` (`15,628` total / `12,989` gameplay frames, `~11.1 min`, `0` crashes, `0` panics, `avg 6,950` / `max 10,885` draws/frame).
+- **Log:** `%LOCALAPPDATA%\faye\logs\faye-20261229-134542-native.log` (`15,628` total / `12,989` gameplay frames, `~11.1 min`, `0` crashes, `0` panics, `avg 6,950` / `max 10,885` draws/frame).
 - **Upscaler Actual:** Fallback RAGE TAAU (`0xbad00004` missing `nvngx_dlss.dll`).
 - **FPS by VRAM Band:** `< 5.23 GiB`: **`28.40 FPS`** (`47.3 ms` p99, `6,539` draws) · `5.23–5.85 GiB`: `20.82 FPS` · `> 5.85 GiB`: `18.04 FPS`.
 - **Key Bottlenecks Exposed:** `space` = `2,066 MiB` local (`2,262` spill fallbacks, `0 MiB` spilled), `pipelines` = `3,836` evicted (`46.0 s` reload wait), missing `nvngx_dlss.dll`.
