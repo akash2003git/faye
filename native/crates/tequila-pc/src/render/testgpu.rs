@@ -2,7 +2,10 @@
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_1;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::Interface;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory6,
+};
+use windows::core::{IUnknown, Interface};
 
 pub(crate) struct Gpu {
     pub(crate) device: ID3D12Device,
@@ -46,8 +49,14 @@ impl Gpu {
                     d.EnableDebugLayer();
                 }
             }
+            // Prefer the high-performance discrete GPU on hybrid/Optimus laptops
+            // (so D3D12 unit tests run on the RTX 3060 instead of Intel UHD iGPU).
+            let preferred: Option<IUnknown> = CreateDXGIFactory1::<IDXGIFactory6>()
+                .ok()
+                .and_then(|f| f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE).ok())
+                .and_then(|a| a.cast::<IUnknown>().ok());
             let mut device: Option<ID3D12Device> = None;
-            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_1, &mut device).ok()?;
+            D3D12CreateDevice(preferred.as_ref(), D3D_FEATURE_LEVEL_12_1, &mut device).ok()?;
             let device = device?;
             super::cvv::tried(&device);
             // (So that all that the tests record has it: `TEQUILA_TRAIL=1`.)
