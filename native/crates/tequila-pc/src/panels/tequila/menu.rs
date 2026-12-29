@@ -23,6 +23,8 @@ pub(super) const CONFIRM: u32 = f1::CONFIRM;
 pub(super) const BACK: u32 = f1::BACK;
 pub(super) const PREV_PAGE: u32 = f1::PREV_PAGE;
 pub(super) const NEXT_PAGE: u32 = f1::NEXT_PAGE;
+pub(super) const RESET_ROW: u32 = f1::RESET;
+pub(super) const RESET_ALL: u32 = f1::RESET_ALL;
 const TOGGLE: u32 = f1::TOGGLE;
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
@@ -78,6 +80,7 @@ pub(super) struct Menu {
     raw_seen: &'static str,
     rr_paused: bool,
     exit_pending: bool,
+    reset_all_pending: bool,
 }
 
 /// Where Tequila has an option in its menu; new ones stand on the first page.
@@ -215,8 +218,8 @@ fn text(o: &Shown, pick: Pick) -> String {
         Some(i) if target == Target::Upscaler && o.def.choices[i].text == "off" => "Game Default (TAAU)".into(),
         Some(i) if target == Target::Hdr => ["Off", "HDR10", "RenoDX HDR"][i].into(),
         Some(i) => o.def.choices[i].text.into(),
-        None if o.usual.is_empty() => "title".into(),
-        None if target.in_block() => format!("title ({})", o.usual),
+        None if o.usual.is_empty() => "Series S".into(),
+        None if target.in_block() => format!("Series S ({})", o.usual),
         None => format!("default ({})", o.usual),
     }
 }
@@ -408,6 +411,7 @@ impl Menu {
         }
         let mut rows: Vec<_> = on_page(self.page).iter().map(|o| o.def.key).collect();
         if self.page == NATIVE_PAGE {
+            rows.push("reset_all");
             rows.push("exit_game");
         }
         rows
@@ -476,6 +480,7 @@ impl Menu {
     pub(super) fn close(&mut self, by: u32) {
         self.put_back();
         self.exit_pending = false;
+        self.reset_all_pending = false;
         mnk::set_capturing_rebind(false);
         self.swallow = Some((self.held & by, Instant::now() + SWALLOW_MAX));
         (self.open, self.edit, self.rebind, self.repeat, self.note, self.dragging) = (false, None, None, None, None, false);
@@ -536,13 +541,39 @@ impl Menu {
         }
         let list = on_page(self.page);
         self.note = None;
-        let all = list.len() + usize::from(self.page == NATIVE_PAGE);
+        let extra = if self.page == NATIVE_PAGE { 2 } else { 0 };
+        let all = list.len() + extra;
         let at = self.cursor[self.page].min(all.saturating_sub(1));
         if self.edit.is_none() && self.moves(act, all) {
             self.exit_pending = false;
+            self.reset_all_pending = false;
             return;
         }
+        if self.edit.is_none() && self.reset_all_pending {
+            if act & BACK != 0 {
+                self.reset_all_pending = false;
+                return;
+            }
+            if act & (RESET_ALL | CONFIRM) != 0 {
+                self.do_reset_all();
+                return;
+            }
+        }
         if self.page == NATIVE_PAGE && at == list.len() {
+            if act & BACK != 0 {
+                if !std::mem::take(&mut self.reset_all_pending) {
+                    self.close(BACK);
+                }
+            } else if act & (CONFIRM | RESET_ALL) != 0 {
+                if self.reset_all_pending {
+                    self.do_reset_all();
+                } else {
+                    self.reset_all_pending = true;
+                }
+            }
+            return;
+        }
+        if self.page == NATIVE_PAGE && at == list.len() + 1 {
             return self.exit_action(act, crate::system::end);
         }
         let Some(o) = list.get(at) else {
@@ -554,6 +585,24 @@ impl Menu {
         if let Some(e) = self.edit {
             return self.adjust(o, e, act);
         }
+        if act & RESET_ALL != 0 {
+            self.reset_all_pending = true;
+            self.note = Some("Press F/Y or Enter again to reset ALL settings to Faye 1:1 Series S defaults. Esc/B to cancel.".into());
+            return;
+        }
+        if act & RESET_ROW != 0 {
+            if let Some((_, by)) = &o.fixed {
+                self.note = Some(format!("Fixed by {by} in the environment: not changed here."));
+            } else if o.pick.is_none() {
+                self.note = Some("Already at Faye default.".into());
+            } else {
+                self.keep(o, None);
+                if self.note.is_none() {
+                    self.note = Some(format!("Reset {} to Faye default.", label(o.def)));
+                }
+            }
+            return;
+        }
         if act & CONFIRM != 0 {
             match &o.fixed {
                 Some((_, by)) => self.note = Some(format!("Fixed by {by} in the environment: not changed here.")),
@@ -561,6 +610,19 @@ impl Menu {
             }
         } else if act & BACK != 0 {
             self.close(BACK);
+        }
+    }
+
+    fn do_reset_all(&mut self) {
+        self.reset_all_pending = false;
+        match settings::reset_all() {
+            Ok((0, _)) => self.note = Some("Already at Faye 1:1 Series S defaults.".into()),
+            Ok((n, 0)) => self.note = Some(format!("Reset {n} setting(s) to Faye defaults.")),
+            Ok((n, r)) => self.note = Some(format!("Reset {n} setting(s) to Faye defaults. Restart for {r} next-start setting(s).")),
+            Err(why) => {
+                tracing::warn!("menu: reset_all: {why}");
+                self.note = Some("Could not save settings.ini. Check file access and try again.".into());
+            }
         }
     }
 
@@ -612,6 +674,7 @@ impl Menu {
         self.put_back();
         self.dragging = false;
         self.exit_pending = false;
+        self.reset_all_pending = false;
         self.edit = None;
     }
 
@@ -680,6 +743,12 @@ impl Menu {
                     self.leave();
                     (self.note, self.cursor[self.page]) = (None, to);
                 } else if self.page == NATIVE_PAGE && to == on_page(NATIVE_PAGE).len() {
+                    if right {
+                        self.reset_all_pending = false;
+                    } else {
+                        self.act(CONFIRM);
+                    }
+                } else if self.page == NATIVE_PAGE && to == on_page(NATIVE_PAGE).len() + 1 {
                     if right {
                         self.exit_pending = false;
                     } else {
@@ -750,22 +819,31 @@ impl Menu {
 
     pub(super) fn panel(&mut self, raw_status: &str) -> Panel {
         let list = on_page(self.page);
-        let all = list.len() + usize::from(self.page == NATIVE_PAGE);
+        let extra = if self.page == NATIVE_PAGE { 2 } else { 0 };
+        let all = list.len() + extra;
         let at = self.cursor[self.page].min(all.saturating_sub(1));
-        let exit = self.page == NATIVE_PAGE && at == list.len();
+        let reset_row = self.page == NATIVE_PAGE && at == list.len();
+        let exit = self.page == NATIVE_PAGE && at == list.len() + 1;
         let paused = self.rr_paused || raw_status == render::raw::LOW_VRAM;
         let top = self.top[self.page].min(at);
         let about = match self.page {
-            PICTURE_PAGE => "Display, performance, upscaling, and world density.",
-            HDR_FX_PAGE => "HDR, camera, screen effects, and overlay options.",
+            PICTURE_PAGE => "Base: Xbox Series S 1:1 Parity (Faye Defaults) — Only your changes are highlighted.",
+            HDR_FX_PAGE => "HDR, camera, effects & overlay (Faye Defaults) — Only your changes are highlighted.",
             UNTESTED_PAGE => "Read by the title; their effect on this host is not known.",
-            _ => "Options only the native way to run the game has.",
+            _ => "Native runtime options (Faye Defaults) — Only your changes are highlighted.",
         };
         let count = span(WHEN_AT + 6, format!("{}/{}", (at + 1).min(all), all), Tone::Dim);
         let mut rows = vec![title_bar(self.page), limiter_row(), row(Band::Plain, vec![span(1, about, Tone::Dim), count]), rule()];
         for slot in 0..VISIBLE {
             let selected = top + slot == at;
             if self.page == NATIVE_PAGE && top + slot == list.len() {
+                let value = if self.reset_all_pending { "Confirm reset?" } else { "Series S 1:1" };
+                let tone = if self.reset_all_pending { Tone::Later } else { Tone::Dim };
+                let spans = vec![span(LABEL_AT, "Reset to Faye Defaults", if selected { Tone::Heading } else { Tone::Text }), span(VALUE_AT, value, tone)];
+                rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
+                continue;
+            }
+            if self.page == NATIVE_PAGE && top + slot == list.len() + 1 {
                 let value = if self.exit_pending { "Confirm exit?" } else { "To desktop" };
                 let spans = vec![span(LABEL_AT, "Exit Game", if selected { Tone::Heading } else { Tone::Text }), span(VALUE_AT, value, Tone::Later)];
                 rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
@@ -796,14 +874,21 @@ impl Menu {
                     None if matches!(rt, Some(MaxRt::Inactive | MaxRt::Paused)) => "Saved on".into(),
                     None => text(o, o.pick),
                 };
-                spans.push(span(VALUE_AT, value, Tone::Value));
+                let value_tone = if edit.is_some() || o.pick.is_some() { Tone::Value } else { Tone::Dim };
+                spans.push(span(VALUE_AT, value, value_tone));
                 spans.push(span(WHEN_AT, when, tone));
             }
             rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
         }
         rows.push(rule());
         let selected = list.get(at);
-        let about = if exit { "Close the game and return to the desktop. Unsaved progress may be lost." } else { selected.map_or("", |o| o.def.about) };
+        let about = if reset_row {
+            "Reset all F10 settings back to Faye's built-in Xbox Series S 1:1 defaults. Environment overrides stay untouched."
+        } else if exit {
+            "Close the game and return to the desktop. Unsaved progress may be lost."
+        } else {
+            selected.map_or("", |o| o.def.about)
+        };
         rows.extend(wrapped(about, ABOUT_ROWS, Tone::Text));
         let (effect, tone, state) = match selected {
             Some(o) if matches!(o.def.target, Target::PathTracing | Target::StandaloneRtao) => {
@@ -833,6 +918,14 @@ impl Menu {
                 }
                 (None, when) => (when_said(when), when_text(when).1, status(o)),
             },
+            None if reset_row => {
+                let effect = if self.reset_all_pending {
+                    "Press A, Enter, or F/Y again to reset all settings. Press B or Esc to cancel."
+                } else {
+                    "Press A or Enter to reset all F10 settings to Faye defaults."
+                };
+                (effect.into(), Tone::Later, String::new())
+            }
             None if exit => {
                 let effect = if self.exit_pending { "Press A or Enter again to exit. Press B or Esc to cancel." } else { "Press A or Enter to review the exit confirmation." };
                 (effect.into(), Tone::Later, String::new())
@@ -844,11 +937,12 @@ impl Menu {
         rows.push(row(Band::Plain, vec![span(1, self.note.clone().unwrap_or(state), status_tone)]));
         rows.push(rule());
         let hints = match selected {
+            _ if self.reset_all_pending => "F/Y or A/Enter confirm reset all   B/Esc cancel",
             _ if self.exit_pending => "A/Enter choose Exit Game   B/Esc cancel",
             Some(o) if self.edit.is_some() && has_track(o.def) => "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel",
             Some(o) if self.edit.is_some() && previews(o.def) => "Left/Right preview   A/Enter keep   B/Esc cancel",
             _ if self.edit.is_some() => "Left/Right choose   A/Enter set   F10 set and hide   B/Esc cancel",
-            _ => "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide",
+            _ => "Up/Down move   Left/Right page   Enter change   Space/X reset row   F/Y reset all   F10 hide",
         };
         rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
         Panel { columns: COLUMNS, rows }

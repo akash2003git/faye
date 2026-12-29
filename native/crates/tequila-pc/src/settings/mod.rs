@@ -850,6 +850,64 @@ pub(crate) fn choose(key: &str, pick: Option<usize>) -> Result<(), String> {
     kept
 }
 
+/// Resets every modifiable, non-environment-locked F10 setting back to Faye's built-in default (`None` / `"default"` in `settings.ini`).
+/// Returns `(total_reset, restart_required)`.
+pub(crate) fn reset_all() -> Result<(usize, usize), String> {
+    let (path, total, restart, to_write) = {
+        let mut guard = state();
+        let s = guard.as_mut().ok_or("there are no settings")?;
+        let path = s.path.clone();
+        let mut total = 0usize;
+        let mut restart = 0usize;
+        let mut any_changed = false;
+        let mut to_write: Vec<(&'static str, &'static str, &'static str)> = Vec::new();
+        for o in &mut s.opts {
+            if o.def.at_launch() || o.env.is_some() || o.pick.is_none() {
+                continue;
+            }
+            total += 1;
+            if matches!(when_of(o.def), When::Start(_)) {
+                restart += 1;
+            }
+            let at_once = o.select(None);
+            if at_once {
+                tell(o);
+                if o.def.target.in_block() || o.def.target == Target::Upscaler {
+                    s.changed.push(o.def.key);
+                    any_changed = true;
+                }
+            }
+            let section = file::section(o.def.page);
+            to_write.push((o.def.key, "default", section));
+            if sound::is(o.def) {
+                to_write.push((sound::NAME, "", section));
+            }
+        }
+        if any_changed {
+            CHANGED.store(true, Release);
+        }
+        if total > 0 {
+            s.turned_off = None;
+            tracing::info!("settings: reset {total} setting(s) to Faye defaults ({restart} need restart)");
+        }
+        (path, total, restart, to_write)
+    };
+    if total == 0 {
+        return Ok((0, 0));
+    }
+    let _one = one_writes();
+    let kept = (|| -> std::io::Result<()> {
+        let before = read(&path)?;
+        let mut file = file::File::parse(&before.clone().unwrap_or_else(file::default_text));
+        for (key, value, section) in to_write {
+            file.set(key, value, section);
+        }
+        write(&path, before.as_deref(), &file.text())
+    })();
+    kept.map(|()| (total, restart))
+        .map_err(|e| format!("reset counts until the game ends; it is not kept: {e}"))
+}
+
 /// An option gets another of its choices until the game ends. (While the player goes through them.)
 pub(crate) fn try_pick(key: &str, pick: Option<usize>) -> Result<(), String> {
     take(key, pick).map(|_| ())
@@ -2317,5 +2375,50 @@ mod tests {
         assert!(choose("no such thing", None).is_err());
         assert!(in_vain(Target::HudPlacement, (2560, 1440)) && !in_vain(Target::HudPlacement, (3440, 1440)));
         assert!(in_vain(Target::HudScale, (3840, 2160)) != engine::budget::apart() && !in_vain(Target::HudScale, (2560, 1440)));
+    }
+
+    #[test]
+    fn reset_all_reverts_modified_settings_and_keeps_env_and_unknown_keys() {
+        let _alone = alone();
+        let folder = std::env::temp_dir().join(format!("tequila-reset-all-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.ini");
+        let text = "[picture]\nframe_rate = 60\nreflex = off\nglobal_illumination_quality = high\noverlay_mode = mini\nsomebodys_own = 7\n";
+        std::fs::write(&path, text).unwrap();
+        let mut all = opts(text);
+        // Simulate an environment override on overlay_mode — reset_all must leave it untouched.
+        opt(&mut all, "overlay_mode").env = Some(3.0);
+        *state() = Some(State { path: path.clone(), unread: None, turned_off: None, opts: all, output: None, changed: Vec::new() });
+
+        let (total, restart) = reset_all().unwrap();
+        assert_eq!(total, 3, "frame_rate, reflex, and global_illumination_quality should reset");
+        assert_eq!(restart, 1, "global_illumination_quality requires restart");
+
+        {
+            let guard = state();
+            let s = guard.as_ref().unwrap();
+            let find = |k: &str| s.opts.iter().find(|o| o.def.key == k).unwrap();
+            assert_eq!(find("frame_rate").pick, None);
+            assert_eq!(find("frame_rate").running, None);
+            assert_eq!(find("reflex").pick, None);
+            assert_eq!(find("reflex").running, None);
+            assert_eq!(find("global_illumination_quality").pick, None);
+            // Env-locked key must stay untouched.
+            assert!(find("overlay_mode").pick.is_some());
+            assert_eq!(find("overlay_mode").env, Some(3.0));
+        }
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("frame_rate = default"), "{saved}");
+        assert!(saved.contains("reflex = default"), "{saved}");
+        assert!(saved.contains("global_illumination_quality = default"), "{saved}");
+        assert!(saved.contains("overlay_mode = mini"), "{saved}");
+        assert!(saved.contains("somebodys_own = 7"), "{saved}");
+
+        // Second call when nothing modifiable is changed is a clean no-op.
+        assert_eq!(reset_all().unwrap(), (0, 0));
+
+        *state() = None;
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

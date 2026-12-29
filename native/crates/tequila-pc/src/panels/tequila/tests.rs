@@ -729,3 +729,51 @@ fn the_panels_have_the_programs_version() {
     let version = |text: &str| text.lines().find_map(|l| l.strip_prefix("version = ").map(|v| v.trim().to_owned())).unwrap();
     assert_eq!(version(own), version(root));
 }
+
+#[test]
+fn f10_highlights_only_modified_rows_and_resets_row_and_all() {
+    let _one = settings::alone();
+    let folder = folder("f10-reset");
+    let file = folder.join("settings.ini");
+    std::fs::write(&file, "[picture]\nframe_rate = 60\nreflex = off\n").unwrap();
+    settings::load(file.clone());
+    let mut menu = menu::Menu::default();
+    let press = |m: &mut menu::Menu, key| {
+        m.poll(key, &[]);
+        m.poll(0, &[]);
+    };
+    press(&mut menu, f1::TOGGLE);
+    assert_eq!(menu.page, menu::PICTURE_PAGE);
+
+    // Modified row ("frame_rate = 60") has Tone::Value; unmodified row ("upscaler") has Tone::Dim.
+    menu.cursor[menu::PICTURE_PAGE] = menu.rows().iter().position(|&k| k == "frame_rate").unwrap();
+    menu.scroll();
+    let panel = menu.panel("");
+    let selected = panel.rows.iter().find(|r| r.band == overlay::Band::Selected).unwrap();
+    assert_eq!(selected.spans[1].text, "60");
+    assert_eq!(selected.spans[1].tone, overlay::Tone::Value);
+
+    // Space / X resets just the selected row back to Faye default (Tone::Dim).
+    press(&mut menu, menu::RESET_ROW);
+    assert_eq!(pick("frame_rate"), None);
+    let panel = menu.panel("");
+    let selected = panel.rows.iter().find(|r| r.band == overlay::Band::Selected).unwrap();
+    assert_eq!(selected.spans[1].tone, overlay::Tone::Dim);
+    assert!(selected.spans[1].text.starts_with("Series S"), "{}", selected.spans[1].text);
+    // "reflex = off" is still modified.
+    assert!(pick("reflex").is_some());
+
+    // F / Y requires two-step confirmation; second press resets remaining modified settings.
+    press(&mut menu, menu::RESET_ALL);
+    assert!(pick("reflex").is_some(), "first press only asks for confirmation");
+    press(&mut menu, menu::RESET_ALL);
+    assert_eq!(pick("reflex"), None, "second press resets all modifiable settings");
+
+    // Native tab has "Reset to Faye Defaults" right above "Exit Game".
+    menu.page = menu::NATIVE_PAGE;
+    let rows = menu.rows();
+    assert_eq!(rows[rows.len() - 2], "reset_all");
+    assert_eq!(rows[rows.len() - 1], "exit_game");
+    press(&mut menu, f1::TOGGLE);
+    std::fs::remove_dir_all(folder).unwrap();
+}

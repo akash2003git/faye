@@ -135,7 +135,8 @@ pub(crate) enum RowControl {
     /// Pill toggle switch (`ON` / `OFF`).
     Toggle { on: bool, is_default: bool },
     /// Recessed glass choice pill (`borderless`, `quality`, `DLSS`, etc.).
-    Choice { value: String },
+    /// `modified` is `true` only when the player explicitly changed the setting away from Faye's default.
+    Choice { value: String, modified: bool },
     /// Active inline segmented selector (`< value >`) with vector chevrons.
     SegmentedEdit { value: String },
     /// Tactile rounded slider with live value pill and clickable `[Reset]` pill.
@@ -423,6 +424,21 @@ impl MenuModel {
     }
 }
 
+fn is_default_label(val_text: &str) -> bool {
+    let trimmed = val_text.trim();
+    trimmed.starts_with("default (")
+        || trimmed.starts_with("Series S (")
+        || trimmed.eq_ignore_ascii_case("Series S")
+        || trimmed.eq_ignore_ascii_case("Series S 1:1")
+        || trimmed.starts_with("title (")
+        || trimmed.eq_ignore_ascii_case("title")
+        || trimmed.eq_ignore_ascii_case("Game default")
+        || trimmed.eq_ignore_ascii_case("Follow dark edges")
+        || trimmed.eq_ignore_ascii_case("To desktop")
+        || trimmed.eq_ignore_ascii_case("Reset to Faye Defaults")
+        || trimmed.starts_with("Confirm ")
+}
+
 fn classify_row_control(val_text: &str, val_tone: Tone, when_text: &str) -> RowControl {
     if when_text.eq_ignore_ascii_case("listening")
         || (val_text.starts_with('[') && val_text.contains("Press"))
@@ -459,25 +475,37 @@ fn classify_row_control(val_text: &str, val_tone: Tone, when_text: &str) -> RowC
             is_default: false,
         };
     }
-    if val_text.eq_ignore_ascii_case("default (on)") {
+    if val_text.eq_ignore_ascii_case("default (on)")
+        || val_text.eq_ignore_ascii_case("Series S (on)")
+    {
         return RowControl::Toggle {
             on: true,
             is_default: true,
         };
     }
-    if val_text.eq_ignore_ascii_case("default (off)") {
+    if val_text.eq_ignore_ascii_case("default (off)")
+        || val_text.eq_ignore_ascii_case("Series S (off)")
+    {
         return RowControl::Toggle {
             on: false,
             is_default: true,
         };
     }
+    let modified = val_tone == Tone::Value && !is_default_label(val_text);
     RowControl::Choice {
         value: val_text.to_owned(),
+        modified,
     }
 }
 
 fn parse_hints(raw: &str) -> Vec<HintItem> {
     let lower = raw.to_ascii_lowercase();
+    if lower.contains("confirm reset all") {
+        return vec![
+            HintItem { key: "F / Y / Enter".into(), action: "Confirm Reset".into() },
+            HintItem { key: "Esc / B".into(), action: "Cancel".into() },
+        ];
+    }
     if lower.contains("mouse1") || lower.contains("delete clear") {
         return vec![
             HintItem { key: "Key / Mouse".into(), action: "Bind".into() },
@@ -514,6 +542,15 @@ fn parse_hints(raw: &str) -> Vec<HintItem> {
             HintItem { key: "Left/Right".into(), action: "Choose".into() },
             HintItem { key: "Enter / A".into(), action: "Apply".into() },
             HintItem { key: "Esc / B".into(), action: "Cancel".into() },
+        ];
+    }
+    if lower.contains("reset row") || lower.contains("reset all") {
+        return vec![
+            HintItem { key: "Arrows".into(), action: "Move".into() },
+            HintItem { key: "Enter / A".into(), action: "Change".into() },
+            HintItem { key: "Space / X".into(), action: "Reset Row".into() },
+            HintItem { key: "F / Y".into(), action: "Reset All".into() },
+            HintItem { key: "F10".into(), action: "Hide".into() },
         ];
     }
     vec![
@@ -1368,6 +1405,18 @@ fn paint_settings_card(
                             TextAlign::Right,
                             def_txt,
                         );
+                    } else {
+                        let chg_txt = "changed";
+                        let (_, ch) = Canvas::measure_text(FontStyle::UiSemi, 11.0 * s, chg_txt);
+                        canvas.draw_text(
+                            st_x - 8.0 * s,
+                            rect.center_y() - ch * 0.5,
+                            FontStyle::UiSemi,
+                            11.0 * s,
+                            rgba(theme.accent_primary, 240),
+                            TextAlign::Right,
+                            chg_txt,
+                        );
                     }
                 }
             }
@@ -1506,37 +1555,66 @@ fn paint_settings_card(
                     value,
                 );
             }
-            RowControl::Choice { value } => {
+            RowControl::Choice { value, modified } => {
                 let pill_h = 23.0 * s;
                 let max_w = (ctrl_x1 - ctrl_x0).max(60.0 * s);
-                let style = if row.selected { FontStyle::UiSemi } else { FontStyle::Ui };
+                let style = if *modified || row.selected { FontStyle::UiSemi } else { FontStyle::Ui };
                 let (vw, vh) = Canvas::measure_text(style, val_font, value);
-                let pill_w = (vw + 24.0 * s).clamp(58.0 * s, max_w);
-                let pill = Rect::new(ctrl_x1 - pill_w, rect.center_y() - pill_h * 0.5, pill_w, pill_h);
-                if row.selected {
-                    canvas.fill_rounded_rect(pill, metrics::RADIUS_INNER * s, super::tequila_perf::faded(theme.border_focus, 0.22));
-                }
-                let val_rgb = if row.selected { p.fg } else { blend(p.fg, p.fg_muted, 0.25) };
-                if vw <= pill.w - 18.0 * s {
-                    canvas.draw_text(
-                        pill.x + pill.w * 0.5,
+                if *modified {
+                    let pill_w = (vw + 34.0 * s).clamp(66.0 * s, max_w);
+                    let pill = Rect::new(ctrl_x1 - pill_w, rect.center_y() - pill_h * 0.5, pill_w, pill_h);
+                    canvas.fill_rounded_rect(
+                        pill,
+                        metrics::RADIUS_INNER * s,
+                        rgba(theme.accent_primary, if theme.is_light { 24 } else { 30 }),
+                    );
+                    canvas.fill_circle(
+                        pill.x + 11.0 * s,
+                        pill.center_y(),
+                        2.6 * s,
+                        rgba(theme.accent_primary, 255),
+                    );
+                    canvas.draw_text_ellipsis(
+                        pill.x + 19.0 * s,
                         pill.center_y() - vh * 0.5,
+                        (pill.w - 28.0 * s).max(10.0),
                         style,
                         val_font,
-                        rgba(val_rgb, 255),
-                        TextAlign::Center,
+                        rgba(p.fg, 255),
                         value,
                     );
                 } else {
-                    canvas.draw_text_ellipsis(
-                        pill.x + 10.0 * s,
-                        pill.center_y() - vh * 0.5,
-                        (pill.w - 18.0 * s).max(10.0),
-                        style,
-                        val_font,
-                        rgba(val_rgb, 255),
-                        value,
-                    );
+                    let pill_w = (vw + 24.0 * s).clamp(58.0 * s, max_w);
+                    let pill = Rect::new(ctrl_x1 - pill_w, rect.center_y() - pill_h * 0.5, pill_w, pill_h);
+                    if row.selected {
+                        canvas.fill_rounded_rect(
+                            pill,
+                            metrics::RADIUS_INNER * s,
+                            super::tequila_perf::faded(theme.border_focus, 0.22),
+                        );
+                    }
+                    let val_rgb = if row.selected { p.fg } else { p.fg_muted };
+                    if vw <= pill.w - 18.0 * s {
+                        canvas.draw_text(
+                            pill.x + pill.w * 0.5,
+                            pill.center_y() - vh * 0.5,
+                            style,
+                            val_font,
+                            rgba(val_rgb, 255),
+                            TextAlign::Center,
+                            value,
+                        );
+                    } else {
+                        canvas.draw_text_ellipsis(
+                            pill.x + 10.0 * s,
+                            pill.center_y() - vh * 0.5,
+                            (pill.w - 18.0 * s).max(10.0),
+                            style,
+                            val_font,
+                            rgba(val_rgb, 255),
+                            value,
+                        );
+                    }
                 }
             }
         }
@@ -1700,7 +1778,7 @@ fn paint_inspector_card(
                 "Disabled"
             }
         }
-        RowControl::Choice { value }
+        RowControl::Choice { value, .. }
         | RowControl::SegmentedEdit { value }
         | RowControl::EnvLocked { value } => value,
         RowControl::Slider { value_text, .. } => value_text,
@@ -2870,7 +2948,8 @@ impl TequilaMenuState {
                         if selected && self.editing {
                             RowControl::SegmentedEdit { value: text }
                         } else {
-                            RowControl::Choice { value: text }
+                            let modified = !is_default_label(&text);
+                            RowControl::Choice { value: text, modified }
                         }
                     }
                     SettingControl::Slider {
@@ -3484,10 +3563,41 @@ mod tests {
             assert_eq!(
                 classify_row_control(value, Tone::Value, "now"),
                 RowControl::Choice {
-                    value: value.to_owned()
+                    value: value.to_owned(),
+                    modified: true,
                 }
             );
         }
+        // Unmodified Faye / Series S defaults must never be marked modified, and Series S toggles classify as default toggles.
+        assert_eq!(
+            classify_row_control("Series S (on)", Tone::Dim, "now"),
+            RowControl::Toggle { on: true, is_default: true }
+        );
+        assert_eq!(
+            classify_row_control("Series S (off)", Tone::Dim, "now"),
+            RowControl::Toggle { on: false, is_default: true }
+        );
+        assert_eq!(
+            classify_row_control("default (quality)", Tone::Dim, "now"),
+            RowControl::Choice {
+                value: "default (quality)".to_owned(),
+                modified: false,
+            }
+        );
+        assert_eq!(
+            classify_row_control("Series S (30)", Tone::Dim, "now"),
+            RowControl::Choice {
+                value: "Series S (30)".to_owned(),
+                modified: false,
+            }
+        );
+        assert_eq!(
+            classify_row_control("60", Tone::Value, "now"),
+            RowControl::Choice {
+                value: "60".to_owned(),
+                modified: true,
+            }
+        );
         let hints = parse_hints("Left/Right preview   A/Enter keep   B/Esc cancel");
         assert_eq!(
             hints.iter().map(|h| h.action.as_str()).collect::<Vec<_>>(),
