@@ -106,6 +106,20 @@ function Find-D3D12Core([string]$Explicit) {
     return $null
 }
 
+function Find-DlssDir {
+    $parent = Split-Path -Parent $RepoRoot
+    $candidates = @(
+        (Join-Path $RepoRoot 'dlss'),
+        (Join-Path $parent 'tequila-win64\dlss'),
+        (Join-Path $parent 'Prosecco-v7.2.2-Windows-x64-r2\dlss'),
+        (Join-Path $parent 'Prosecco-Gated-V7-Windows-x64\dlss')
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath (Join-Path $c 'nvngx_dlss.dll') -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
 function Resolve-TargetCpu([string]$Requested) {
     $cpus = & rustc --print target-cpus --target $TargetTriple 2>$null
     if ($LASTEXITCODE -eq 0 -and ($cpus -match "^\s*$([regex]::Escape($Requested))\b")) {
@@ -291,6 +305,20 @@ if ($Stage) {
     if ($resolvedD3D12) {
         Copy-Item -LiteralPath $resolvedD3D12 -Destination (Join-Path $stageD3D12 'D3D12Core.dll') -Force
         Copy-Item -LiteralPath $resolvedD3D12 -Destination (Join-Path $stageCliD3D12 'D3D12Core.dll') -Force
+    }
+    $dlssSrc = Find-DlssDir
+    if ($dlssSrc) {
+        $stageDlss = Join-Path $stageDir 'dlss'
+        New-Item -ItemType Directory -Force -Path $stageDlss | Out-Null
+        foreach ($dll in @('nvngx_dlss.dll', 'nvngx_dlssd.dll')) {
+            $srcFile = Join-Path $dlssSrc $dll
+            if (Test-Path -LiteralPath $srcFile -PathType Leaf) {
+                Copy-Item -LiteralPath $srcFile -Destination (Join-Path $stageDlss $dll) -Force
+            }
+        }
+        Write-Host "  Staged DLSS DLLs from $dlssSrc -> $stageDlss" -ForegroundColor Green
+    } else {
+        Write-Warning 'nvngx_dlss.dll not found in <repo>\dlss or sibling ports; DLSS will fall back to TAAU!'
     }
     Write-Host "`nStaged Faye binaries to $stageDir" -ForegroundColor Magenta
 }

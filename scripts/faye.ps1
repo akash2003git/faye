@@ -99,9 +99,9 @@ $fayeEnv = [ordered]@{
     LARP_UPSCALER_SCALE    = $upscalerScale
     LARP_DLSS_PRESET       = 'k'
     LARP_FSR4_INT8         = 'off'
-    LARP_FRAME_GENERATION  = 'off'
-    LARP_SHARPENING        = 'off'
-    LARP_REFLEX            = 'boost'
+    LARP_FRAME_GENERATION   = 'off'
+    LARP_SHARPENING         = '0.2'
+    LARP_REFLEX             = 'boost'
     LARP_MIP_BIAS          = 'stable'
     LARP_TEXTURE_DETAIL    = 'full'
     LARP_ANISO             = '16'
@@ -124,9 +124,16 @@ $fayeEnv = [ordered]@{
     FAYE_STEADY_AREAS       = '1'
     FAYE_RAM_TRIM           = '1'
     LARP_RAM_TRIM           = 'driver-cache'
+    FAYE_SPILL_RAM_FLOOR_MB = '512'
+    FAYE_PSO_FLOOR          = '5120'
     LARP_PC_STATIC_ANISO    = '1'
     LARP_CSM_NO_HALFRES     = '1'
     LARP_RT_STEADY_OBJECTS  = '1'
+}
+
+$dlssDir = Join-Path $RepoRoot 'dist\faye\dlss'
+if (-not $env:LARP_DLSS_PATH -and (Test-Path -LiteralPath (Join-Path $dlssDir 'nvngx_dlss.dll') -PathType Leaf)) {
+    $fayeEnv['LARP_DLSS_PATH'] = $dlssDir
 }
 
 switch ($Denoiser) {
