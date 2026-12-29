@@ -1552,7 +1552,7 @@ mod sampler {
                 hdr_active,
                 reflex_label,
                 console_profile,
-                build_version: env!("CARGO_PKG_VERSION"),
+                build_version: super::super::theme::FAYE_VERSION,
                 limiter,
                 gpu_busy_pct,
                 gpu_copied_mb,

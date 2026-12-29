@@ -720,9 +720,8 @@ impl Backing {
         if now_empty {
             self.set_closing(tile.0, false);
             self.empty.push_back((now, tile.0, Instant::now()));
-        } else {
-            self.sync_local_bucket(tile.0);
         }
+        self.sync_local_bucket(tile.0);
         true
     }
 }
@@ -2188,9 +2187,8 @@ impl Space {
                     (now, Instant::now())
                 };
                 b.empty.push_back((stamp, old_h, at));
-            } else {
-                b.sync_local_bucket(old_h);
             }
+            b.sync_local_bucket(old_h);
         }
     }
 
@@ -4675,7 +4673,29 @@ mod tests {
         space.lock().set_closing(h0, false);
         assert_invariants("after set_closing(false)");
 
-        // 3. Run live compaction + retirement.
+        // 3. Drain a non-closing local dealt heap completely from used > 0 down to used == 0 (Bug 4-1 regression check).
+        let drained_h = space.lock().places[&(base / GRANULE)].0;
+        assert!(!space.lock().heaps[drained_h as usize].closing);
+        for i in 0u32..3 {
+            space.let_go(base + u64::from(i) * GRANULE, GRANULE);
+        }
+        for _ in 0..FRAMES + 1 {
+            space.frame();
+        }
+        assert_invariants("after non-closing full drain to used==0");
+        {
+            let mut b = space.lock();
+            assert_eq!(b.heaps[drained_h as usize].used, 0);
+            assert_eq!(b.heaps[drained_h as usize].bucket, Some(0));
+            assert!(!b.local_buckets[1].contains(&drained_h), "empty non-closing heap must not remain stranded in local_buckets[1]");
+            assert_ne!(
+                b.take_fullest_local_tile(None, false).map(|(h, _)| h),
+                Some(drained_h),
+                "compaction destination picker (allow_empty=false) must never pick drained empty heap"
+            );
+        }
+
+        // 4. Run live compaction + retirement.
         let _ = space.compact_step(0).expect("compact");
         assert_invariants("after compact_step");
         space.mapper.settle();

@@ -6,9 +6,9 @@
 
 - **Tequila (`v0.8.2`, `dc9231d5`, GPL-3.0-or-later):** Base native PC runtime (`native/`, `tequila-pc`, `tequila-overlay`, `larp-pack`, `larp-shader`), shader preparation/precompile pipeline, and D3D12 translation foundation.
 - **Prosecco-Gated (`Wave D2.7.4`, `31b92da`, GPL-3.0-or-later):** 5-tier WDDM residency priority (`LARP_RESIDENCY_PRIORITY`), closed-loop `SpillGuard` (`LARP_PC_SPILL_TRIM`) + frame-time EMA pacing (`LARP_PC_ADAPTIVE_PACE`), cold RT/DS demotion (`LARP_COLD_RTDS_DEMOTE`), zero-lock atomic zombie view reaper (`LARP_REAP_ZOMBIE_VIEWS`), `1,904 MiB` `SECOND` ladder + in-place `gone` heap recycling, GPU COPY-queue live `space` compaction (`FAYE_SPACE_COMPACT`) + fullest-heap-first local packing, and optional **BEER Performance + NRD v4.18.0 REBLUR** (`V715_BEER_PERFORMANCE` + `V716_REBLUR` `traced+toksvig` via `Prosecco-Reblur.dll`).
-- **J-BOX (`v2.3.0`, `9dbae81`, GPL-3.0-or-later):** Cooperative CPU spin-yield (`engine/hand_over.rs`, `FAYE_HAND_OVER`).
-- **AMER (`v6.1.4`, `f38fa03`, GPL-3.0-or-later):** WDDM local VRAM reservation (`IDXGIAdapter3::SetVideoMemoryReservation`, `FAYE_VRAM_RESERVE`), process-local D3D background thread EcoQoS isolation (`engine/corepolicy.rs`, `FAYE_CORE_POLICY`), and menu FPS cap (`render/menucap.rs`, `FAYE_MENU_FPS_CAP`).
-- **Darner (`v2026.12.28.01`, `738fa445`, GPL-3.0-or-later):** Boot-orphan RT demotion (`FAYE_STALE_RT_DEMOTE`), `FAYE_STEADY_AREAS`, and `FAYE_RAM_TRIM` DXCache working-set hygiene.
+- **J-BOX (`v2.3.0`, `9dbae81`, GPL-3.0-or-later):** Cooperative CPU spin-yield (`engine/hand_over.rs`, `FAYE_HAND_OVER`), `FAYE_STEADY_AREAS` (`engine/steady_areas.rs`), and `FAYE_RAM_TRIM` (`system/trim.rs`) DXCache working-set hygiene.
+- **AMER (`v6.1.4`, `f38fa03`, GPL-3.0-or-later):** WDDM local VRAM reservation (`IDXGIAdapter3::SetVideoMemoryReservation`, `FAYE_VRAM_RESERVE`), process-local D3D background thread EcoQoS isolation (`engine/corepolicy.rs`, `FAYE_CORE_POLICY`), `hiwait` (`FAYE_HIGH_RES_TIMER`, `400 µs` high-resolution waitable timer spin tail in `render/pace.rs`), and menu FPS cap (`render/menucap.rs`, `FAYE_MENU_FPS_CAP`).
+- **Darner (`v2026.12.28.01`, `738fa445`, GPL-3.0-or-later):** Boot-orphan RT demotion (`FAYE_STALE_RT_DEMOTE`) and `8 MiB` texture heap granularity (`FAYE_TEXTURE_HEAP_MB=8`).
 
 ---
 

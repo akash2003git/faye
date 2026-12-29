@@ -4,7 +4,7 @@
 
 - **Zero launcher bloat:** No Tauri, Node.js, pnpm, or WebView2 runtime — ships a plain native Windows WPF launcher (`Faye.cmd`, `< 15 MB` RAM) and a portable PowerShell CLI (`scripts\faye.ps1`).
 - **6 GB VRAM survival without downgrading visuals:** 5-tier WDDM residency priorities, closed-loop `SpillGuard`, `IDXGIAdapter3::SetVideoMemoryReservation`, cold & boot-orphan RT/DS demotion, GPU COPY-queue live `space` compaction with `O(1)` fullest-heap-first local packing, and an automatic `space` local cap (`1,536 MiB` Vanilla / `1,408 MiB` REBLUR on `≤ 6.25 GiB` GPUs).
-- **Optional BEER + REBLUR (NRD v4.18.0):** Drop `Prosecco-Reblur.dll` into `native\` and toggle `-Denoiser reblur` for full-resolution traced+Toksvig specular denoising at near-zero FPS cost.
+- **Optional BEER + REBLUR (NRD v4.18.0):** Drop `Prosecco-Reblur.dll` into `native\` and toggle `-Denoiser reblur` for full-resolution traced+Toksvig specular denoising at ~2.5–3.5 FPS cost vs Vanilla (`-87.7%` fewer long frames vs pre-compaction).
 - **Reversible by design:** Every Faye subsystem has an explicit `=0` runtime kill-switch.
 
 ---
@@ -24,14 +24,14 @@ Faye `v0.1.0` was developed and benchmarked exclusively on:
 
 All runs below were captured on the exact same machine and Vice City route (safe house → stash house → driving → gunfights → explosions → indoors; `0` crashes across all sessions). Full raw metrics and session logs are archived in [PROGRESS.md](PROGRESS.md).
 
-| Build & Configuration | Visual Settings | Avg FPS (Steady) | Peak VRAM | WDDM Eviction | `space` Compacted |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Faye `v0.1.0` (30-cap, Vanilla)** | **Full uncut Series S** (`100%` draw/crowd/traffic, Full tex, `16×` AF, RT ON) | **27–30 FPS** *(locked cap)* | `≤ 5.75 GiB` | **0 MiB** | Live GPU COPY-queue |
-| **Faye `v0.1.0` (60-cap, Vanilla)** | **Full uncut Series S** (no lowered effects) | **30–34 FPS** *(40+ indoors)* | `≤ 5.80 GiB` | **0 MiB** | Live GPU COPY-queue |
-| **Faye `v0.1.0` (`BEER + REBLUR`)** | **Full uncut Series S** + NRD v4.18.0 (`traced+toksvig`) | **~0 FPS cost** vs Vanilla (`<5.85G`) | `≤ 5.85 GiB` | **0 MiB** | Live GPU COPY-queue |
-| **Tequila `v0.8.2` (Tuned Baseline)** | *60-cap + 7 lowered effects* (lowered shadows/foliage/volumetrics) | Higher peak indoors, *cut visuals* | `~5.8 GiB` | Low | None |
+| Build & Configuration | Visual Settings | Avg / Median FPS (by Scene Load) | Pacing (p99 / Longs per 10kf) | Peak / Avg VRAM | WDDM Eviction |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Faye `v0.1.0` (30-cap, Vanilla — Session 4A)** | **Full uncut Series S** (`100%` draw/crowd/traffic, Full tex, `16×` AF, RT ON) | **`24.94` avg / `23.90` med** *(Light `29.2`, Normal `28.0`, Heavy `24.3`, Extreme `20.1`)* | `62.2 ms` p99 / **`30.0` longs/10kf** | Peak `5,910 MiB` (`5,609` avg, **`0.0% > 5.85G`**) | `0` early → `123–235 MiB` late |
+| **Faye `v0.1.0` (60-cap, Vanilla — Session 4D)** | **Full uncut Series S** | **`24.39` avg / `22.85` med** *(Light `29.6`, Normal `29.5`, Heavy `23.1`, Extreme `19.3`)* | `64.0 ms` p99 (`60.8` med) / **`56.8` longs/10kf** | Peak `6,006 MiB` (`5,583` avg, `2.8% > 5.85G`) | `0` early → `224–320 MiB` late |
+| **Faye `v0.1.0` (`BEER + REBLUR` — Session 4B)** | **Full uncut Series S** + NRD v4.18.0 (`traced+toksvig`) | **`22.15` avg / `20.70` med** *(Light `27.2`, Normal `24.2`, Heavy `20.6`, Extreme `15.9`)* | `69.4 ms` p99 / **`21.6` longs/10kf** | Peak `6,061 MiB` (`5,697` avg, `10.1% > 5.85G`) | `0` early → `208–336 MiB` late |
+| **Tequila `v0.8.2` (Tuned Ref — 60-cap + 7 lowered gfx)** | `distant_rt_shadows=off`, `rt_dynamic_shadows=off`, `shadow_particle_shadows=off`, `particle_quality=low`, `volumetrics_quality=low`, `pom_quality=low`, `water_light=off`, `LARP_PC_VRAM_6GB_OPT=0` | `26.44` avg *(56 FPS indoors)* / **`21.50` med** *(Light `36.7`, Normal `29.4`, **Heavy `21.4`**, **Extreme `17.9`**)* | `65.0 ms` p99 (`67.4` med) / **`214.2` longs/10kf** *(7.1× worse)* | Peak `5,869 MiB` (`5,469` avg) | `0` → `160 MiB` |
 
-*(Disclosure: The Tequila `v0.8.2` reference run used a 60 FPS cap and 7 lowered visual settings; Faye `v0.1.0` keeps 100% uncut Series S parity by default.)*
+At **higher (uncut) visual parity**, Faye 4A beat Tuned Tequila `v0.8.2` by **`+2.40` median FPS**, **`+2.87` Heavy**, **`+2.15` Extreme**, and **`-86.0%` fewer long frames** (`30.0` vs `214.2 / 10kf`).
 
 ---
 

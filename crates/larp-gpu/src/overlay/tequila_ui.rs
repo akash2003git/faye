@@ -996,7 +996,7 @@ fn paint_header(canvas: &mut Canvas, model: &MenuModel, layout: &MenuLayout, the
     let (bw, bh) = Canvas::measure_text(FontStyle::UiBold, brand_font, "FAYE");
     let bx = layout.shell.x + 22.0 * s;
     canvas.draw_text(bx, cy - bh * 0.5, FontStyle::UiBold, brand_font, rgba(p.fg, 255), TextAlign::Left, "FAYE");
-    let ver = draw_text!("v{}", env!("CARGO_PKG_VERSION"));
+    let ver = draw_text!("v{}", super::theme::FAYE_VERSION);
     let (_, vh) = Canvas::measure_text(FontStyle::Numeric, ver_font, &ver);
     canvas.draw_text(bx + bw + 8.0 * s, cy - vh * 0.5 + 2.0 * s, FontStyle::Numeric, ver_font, rgba(p.accent, 235), TextAlign::Left, &ver);
 
@@ -2078,7 +2078,7 @@ fn paint_footer(
     let cap_h = 22.0 * s;
 
     // Right-aligned Faye version & theme tag.
-    let sig = draw_text!("FAYE v{} \u{00B7} {theme_name}", env!("CARGO_PKG_VERSION"));
+    let sig = draw_text!("FAYE v{} \u{00B7} {theme_name}", super::theme::FAYE_VERSION);
     let (sig_w, sig_h) = Canvas::measure_text(FontStyle::Numeric, 11.0 * s, &sig);
     let sig_x = foot.right() - 22.0 * s;
     canvas.draw_text(
@@ -3759,6 +3759,7 @@ mod tests {
 
     #[test]
     fn faye_wordmark_and_default_palette_render_cleanly() {
+        assert_eq!(super::super::theme::FAYE_VERSION, "0.1.0");
         let p = OverlayPalette::parse("");
         assert_eq!(p.name, "FAYE");
         assert_eq!(OverlayPalette::from_preset("faye").unwrap().name, "FAYE");

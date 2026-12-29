@@ -15,10 +15,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function Quote-Arg([string]$s) {
+    '"' + ($s -replace '"', '\"') + '"'
+}
+
 # Ensure STA thread for WPF (re-launch in STA if invoked from an MTA shell).
 if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA) {
     $psExe = (Get-Process -Id $PID).Path
-    $argList = @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    $argList = @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Quote-Arg $PSCommandPath))
     if ($ValidateOnly) { $argList += '-ValidateOnly' }
     $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow:$ValidateOnly
     exit $proc.ExitCode
@@ -256,7 +260,8 @@ $xaml = @'
 
                 <TextBlock Grid.Row="2" Grid.Column="0" Text="Texture Heaps" Style="{StaticResource MutedLabel}" Margin="0,0,0,10"/>
                 <ComboBox Grid.Row="2" Grid.Column="1" x:Name="CmbTexHeap" Margin="0,0,0,10">
-                    <ComboBoxItem Content="16 MiB (Default)" Tag="16"/>
+                    <ComboBoxItem Content="Auto — 16 MiB over-budget (Default)" Tag="auto"/>
+                    <ComboBoxItem Content="16 MiB (Force)" Tag="16"/>
                     <ComboBoxItem Content="8 MiB (Lower Defrag Traffic)" Tag="8"/>
                 </ComboBox>
 
@@ -351,7 +356,7 @@ $ini = Read-FayeIni $IniPath
 $TxtGameDir.Text = if ($ini['GameDir']) { $ini['GameDir'] } elseif ($env:LARP_GAME_DIR) { $env:LARP_GAME_DIR } else { '' }
 Select-ComboByTag $CmbFps      $(if ($ini['Fps']) { $ini['Fps'] } else { '30' })
 Select-ComboByTag $CmbDenoiser $(if ($ini['Denoiser']) { $ini['Denoiser'] } else { 'vanilla' })
-Select-ComboByTag $CmbTexHeap  $(if ($ini['TextureHeapMb']) { $ini['TextureHeapMb'] } else { '16' })
+Select-ComboByTag $CmbTexHeap  $(if ($ini['TextureHeapMb']) { $ini['TextureHeapMb'] } else { 'auto' })
 $ChkSteadyGI.IsChecked = ($ini['SteadyGI'] -eq '1')
 $TxtExtraEnv.Text = if ($ini['ExtraEnv']) { $ini['ExtraEnv'] } else { '' }
 
@@ -404,9 +409,9 @@ function Start-FayeAction([string]$Subcommand, [switch]$VisibleConsole) {
     $psExe = (Get-Process -Id $PID).Path
     $cliArgs = @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass',
-        '-File', $FayeCli,
+        '-File', (Quote-Arg $FayeCli),
         $Subcommand,
-        '-GameDir', $vals.GameDir,
+        '-GameDir', (Quote-Arg $vals.GameDir),
         '-Fps', $vals.Fps,
         '-Denoiser', $vals.Denoiser,
         '-TextureHeapMb', $vals.TextureHeapMb
