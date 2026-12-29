@@ -137,31 +137,15 @@ function Resolve-RuntimeRoot {
 }
 
 $RuntimeRoot = Resolve-RuntimeRoot
-$upscalerScale = if ($Profile -eq 'balanced') { '0.58' } else { '0.6667' }
 $FayeLogDir = Join-Path $env:LOCALAPPDATA 'faye\logs'
 
+# Export ONLY low-level engine / 6 GB VRAM / pacing switches (NOT F10 graphics menu toggles).
+# Faye's 1:1 Xbox Series S graphics defaults (1080p SDR, 30 FPS, DLSS Quality K, 0.2 RCAS,
+# Reflex Boost, stable mip bias, Full textures, 16x AF, 100% world, Hardware RT, RR off) are
+# built directly into Rust so F10 rows remain freely editable unless explicitly overridden.
 $fayeEnv = [ordered]@{
     LARP_ENGINE                     = 'native'
     LARP_GAME_DIR                   = $GameDir
-    LARP_RESOLUTION                 = '1920x1080'
-    LARP_HDR                        = 'off'
-    LARP_FRAME_RATE                 = $Fps.ToString()
-    LARP_UPSCALER                   = 'dlss'
-    LARP_UPSCALER_SCALE             = $upscalerScale
-    LARP_DLSS_PRESET                = 'k'
-    LARP_FSR4_INT8                  = 'off'
-    LARP_FRAME_GENERATION           = 'off'
-    LARP_SHARPENING                 = '0.2'
-    LARP_REFLEX                     = 'boost'
-    LARP_MIP_BIAS                   = 'stable'
-    LARP_TEXTURE_DETAIL             = 'full'
-    LARP_ANISO                      = '16'
-    LARP_ANISO_ALL                  = '1'
-    # Visual Parity guards (keep full Series S draw/crowd/traffic & hardware RT).
-    LARP_DRAW_SCALE                 = '100%'
-    LARP_CROWD_DENSITY              = '100%'
-    LARP_TRAFFIC_DENSITY            = '100%'
-    LARP_RAY_TRACING                = 'hardware'
     # Phase 1: 6 GB VRAM Survival (5-tier WDDM residency, closed-loop SpillGuard, WDDM reservation,
     # cold/boot-orphan RT demotion, zombie view reaper, steady areas, and 16 GB RAM DXCache trim).
     LARP_PC_VRAM_6GB_OPT            = '0'
@@ -188,9 +172,17 @@ $fayeEnv = [ordered]@{
     LARP_CSM_NO_HALFRES             = '1'
     LARP_RT_STEADY_OBJECTS          = '1'
     # Phase 3: Optical Fidelity & Denoising (opt-in Steady GI + BEER + REBLUR).
+    FAYE_REBLUR                     = '0'
     LARP_STEADY_INDIRECT_LIGHT      = $(if ($SteadyGI) { '1' } else { '0' })
 }
 
+# Export graphics overrides ONLY when the user explicitly chose a non-default option.
+if ($Fps -ne 30) {
+    $fayeEnv['LARP_FRAME_RATE'] = $Fps.ToString()
+}
+if ($Profile -eq 'balanced') {
+    $fayeEnv['LARP_UPSCALER_SCALE'] = '0.58'
+}
 if ($TextureHeapMb -ne 'auto') {
     $fayeEnv['FAYE_TEXTURE_HEAP_MB'] = $TextureHeapMb
 }
@@ -209,13 +201,9 @@ if (-not $env:LARP_DLSS_PATH -and (Test-Path -LiteralPath (Join-Path $dlssDir 'n
 
 switch ($Denoiser) {
     'vanilla' {
-        $fayeEnv['LARP_RR'] = 'off'
-        $fayeEnv['LARP_RR_RAW_TITLE'] = '0'
         $fayeEnv['FAYE_REBLUR'] = '0'
     }
     'reblur' {
-        $fayeEnv['LARP_RR'] = 'off'
-        $fayeEnv['LARP_RR_RAW_TITLE'] = '0'
         $fayeEnv['FAYE_REBLUR'] = '1'
         $fayeEnv['LARP_REBLUR_HITDIST'] = '1'
         $fayeEnv['LARP_REBLUR_TOKSVIG'] = '1'
@@ -306,9 +294,10 @@ switch ($Command) {
     'config' {
         $cliExe = Resolve-CliExe
         $gameState = if (-not $GameDir) { 'NOT SET (pass -GameDir or use Faye.cmd)' } elseif (Test-Path -LiteralPath $GameDir) { 'OK' } else { 'MISSING' }
-        Write-Host "  GameDir:   $(if ($GameDir) { $GameDir } else { '<unset>' }) ($gameState)"
-        Write-Host "  CLI Bin:   $(if ($cliExe) { $cliExe } else { 'NOT BUILT (run .\scripts\build-faye.ps1)' })"
-        Write-Host "`n  Active Environment Defaults:" -ForegroundColor Cyan
+        Write-Host "  Base Profile: Xbox Series S 1:1 Parity (Faye built-in defaults: 1080p SDR, 30 FPS, DLSS Quality K, 0.2 RCAS, Reflex Boost, Full Textures, 16x AF, 100% World, Hardware RT)" -ForegroundColor Yellow
+        Write-Host "  GameDir:      $(if ($GameDir) { $GameDir } else { '<unset>' }) ($gameState)"
+        Write-Host "  CLI Bin:      $(if ($cliExe) { $cliExe } else { 'NOT BUILT (run .\scripts\build-faye.ps1)' })"
+        Write-Host "`n  Active Runtime Switches & Explicit Overrides:" -ForegroundColor Cyan
         foreach ($k in $fayeEnv.Keys) {
             $tag = if ($callerOverrides.Contains($k)) { '  [caller override]' } else { '' }
             Write-Host ("    {0,-32} = {1}{2}" -f $k, $fayeEnv[$k], $tag)

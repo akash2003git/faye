@@ -109,7 +109,7 @@ const NOTHING: u8 = u8::MAX;
 
 /// Looked for when the mode is first to be on.
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
-static WANTED: AtomicU8 = AtomicU8::new(ON);
+static WANTED: AtomicU8 = AtomicU8::new(BOOST);
 static GIVEN: AtomicU8 = AtomicU8::new(NOTHING);
 /// The shortest frame it was last told, in microseconds.
 static LEAST: AtomicU32 = AtomicU32::new(0);
@@ -327,7 +327,7 @@ pub(super) fn now() -> u8 {
 
 fn mode(value: Option<f64>) -> u8 {
     match value {
-        None => ON,
+        None => BOOST,
         Some(v) if v >= 1.5 => BOOST,
         Some(v) if v >= 0.5 => ON,
         Some(_) => OFF,
@@ -787,8 +787,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_setting_has_three_values_and_is_on_by_itself() {
-        assert_eq!([None, Some(0.0), Some(1.0), Some(2.0)].map(mode), [ON, OFF, ON, BOOST]);
+    fn the_setting_has_three_values_and_is_boost_by_itself() {
+        assert_eq!([None, Some(0.0), Some(1.0), Some(2.0)].map(mode), [BOOST, OFF, ON, BOOST]);
     }
 
     #[test]
