@@ -1569,6 +1569,7 @@ mod sampler {
                 pipelines_making: making,
                 pipelines_queued: waiting.saturating_sub(making),
                 framewarp,
+                faye_vram: crate::faye_vram_stats(),
             }
         }
     }

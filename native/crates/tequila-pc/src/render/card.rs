@@ -341,6 +341,7 @@ impl SpillGuard {
 
         self.over_streak = 0;
         self.trims = self.trims.saturating_add(1);
+        SPILL_GUARD_TRIMS.fetch_add(1, Relaxed);
         let multi_pool = strained;
         let severe = strained && used >= base.saturating_add(Self::SEVERE_MARGIN);
         let (min_age, keep_spare_per_kind, keep_spare_space) = if severe {
@@ -365,6 +366,12 @@ impl SpillGuard {
 }
 
 static SPILL_GUARD: Mutex<SpillGuard> = Mutex::new(SpillGuard::new());
+static SPILL_GUARD_TRIMS: AtomicU64 = AtomicU64::new(0);
+
+/// Total number of closed-loop `SpillGuard` trim passes executed this session.
+pub(super) fn spill_guard_trims() -> u64 {
+    SPILL_GUARD_TRIMS.load(Relaxed)
+}
 
 pub(super) fn spill_trim_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

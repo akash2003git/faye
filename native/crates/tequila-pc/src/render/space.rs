@@ -397,6 +397,13 @@ const COMPACT_AGE_SHORT: u64 = 20;
 const COMPACT_REST: u64 = 1200;
 const COMPACT_MIN_FREE_TILES: usize = TILES_PER_HEAP as usize;
 
+static COMPACTED_TILES_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// Total MiB of local `space` tiles relocated by live GPU compaction this session.
+pub(super) fn compacted_mib() -> u64 {
+    (COMPACTED_TILES_TOTAL.load(Relaxed) * GRANULE) >> 20
+}
+
 /// A heap by its number.
 struct Tiles {
     /// (Gone when nothing was in it for a while.)
@@ -2381,6 +2388,7 @@ impl Space {
             b_mut.retiring_tiles.push_back((now, fence_val, src_h, src_t));
         }
         self.counts.compacted_tiles.fetch_add(moved_count, Relaxed);
+        COMPACTED_TILES_TOTAL.fetch_add(moved_count, Relaxed);
         Ok(true)
     }
 

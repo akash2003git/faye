@@ -23,7 +23,7 @@
 //! - Performs zero CPU/GPU work and releases cached backdrop memory when F9 is
 //!   hidden (`Size::Off`).
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use super::advisor::Diagnosis;
 use super::canvas::{Canvas, FontStyle, Rect, TextAlign};
@@ -31,29 +31,9 @@ use super::theme::{GlassTheme, blend, rgba};
 use crate::framewarp::{OverlayStats as FrameWarpStats, WarpState};
 use crate::hostmem::Pool;
 
-/// Embedded high-DPI Chrome Tequila script logo (`320×156` premultiplied RGBA,
-/// zlib-compressed from `launcher/src/assets/tequila-logo.png`).
-const TEQUILA_LOGO_W: u32 = 320;
-const TEQUILA_LOGO_H: u32 = 156;
-static TEQUILA_LOGO_ZLIB: &[u8] = include_bytes!("tequila_logo.rgba.zlib");
-
-fn tequila_logo_pixels() -> &'static [[u8; 4]] {
-    static PIXELS: OnceLock<Vec<[u8; 4]>> = OnceLock::new();
-    PIXELS.get_or_init(|| {
-        let count = (TEQUILA_LOGO_W as usize) * (TEQUILA_LOGO_H as usize);
-        let mut raw = vec![0u8; count * 4];
-        let (out, rc) = zlib_rs::decompress_slice(
-            &mut raw,
-            TEQUILA_LOGO_ZLIB,
-            zlib_rs::InflateConfig::default(),
-        );
-        if rc != zlib_rs::ReturnCode::Ok || out.len() != count * 4 {
-            return vec![[0, 0, 0, 0]; count];
-        }
-        raw.chunks_exact(4)
-            .map(|c| [c[0], c[1], c[2], c[3]])
-            .collect()
-    })
+/// Width of the typographic `FAYE` wordmark at a given cap height `h`.
+fn faye_wordmark_width(h: f32) -> f32 {
+    Canvas::measure_text(FontStyle::UiBold, h, "FAYE").0
 }
 
 /// Logical widths (before outer drop-shadow padding and DPI/panel scaling).
@@ -448,6 +428,8 @@ pub(crate) struct PerfSnapshot {
     pub(crate) pipelines_queued: u64,
     // Optional Reflex 2 Frame Warp
     pub(crate) framewarp: Option<FrameWarpInfo>,
+    // Optional Faye 6 GB live VRAM stats: (evicted_mib, compacted_mib, spill_trims)
+    pub(crate) faye_vram: Option<(u64, u64, u64)>,
 }
 
 impl Default for PerfSnapshot {
@@ -491,6 +473,7 @@ impl Default for PerfSnapshot {
             pipelines_making: 0,
             pipelines_queued: 0,
             framewarp: None,
+            faye_vram: None,
         }
     }
 }
@@ -814,7 +797,13 @@ fn flow(pen: &mut Pen<'_>, snap: &PerfSnapshot, theme: &GlassTheme) {
     }
 
     pen.divider(theme);
-    let footer_h = if snap.framewarp.is_some() { 15.0 + 5.0 + 15.0 } else { 15.0 };
+    let mut footer_h = 15.0;
+    if snap.framewarp.is_some() {
+        footer_h += 20.0;
+    }
+    if snap.faye_vram.is_some() {
+        footer_h += 18.0;
+    }
     let r = pen.block(Section::Footer, footer_h);
     if let Some(c) = pen.canvas.as_deref_mut() {
         paint_footer(c, r, s, snap, theme);
@@ -987,11 +976,11 @@ pub(super) fn paint_shell(canvas: &mut Canvas, shell: Rect, s: f32, theme: &Glas
     canvas.pop_clip();
 }
 
-fn draw_logo(canvas: &mut Canvas, x: f32, cy: f32, h: f32) -> Rect {
-    let w = h * (TEQUILA_LOGO_W as f32 / TEQUILA_LOGO_H as f32);
-    let rect = Rect::new(x, cy - h * 0.5, w, h);
-    canvas.draw_premul_rgba_bilinear(rect, TEQUILA_LOGO_W, TEQUILA_LOGO_H, tequila_logo_pixels());
-    rect
+fn draw_logo(canvas: &mut Canvas, x: f32, cy: f32, h: f32, theme: &GlassTheme) -> Rect {
+    let w = faye_wordmark_width(h);
+    let y = text_top(cy, FontStyle::UiBold, h, "FAYE");
+    canvas.draw_text(x, y, FontStyle::UiBold, h, rgba(theme.palette.fg, 250), TextAlign::Left, "FAYE");
+    Rect::new(x, cy - h * 0.5, w, h)
 }
 
 fn backdrop_canvas(layout: &HudLayout, theme: &GlassTheme) -> Canvas {
@@ -1017,8 +1006,8 @@ fn backdrop_canvas(layout: &HudLayout, theme: &GlassTheme) -> Canvas {
     let s = layout.scale;
     paint_shell(&mut canvas, layout.shell, s, theme, opacity);
     if let Some(header) = layout.section(Section::Header) {
-        let logo_h = if layout.mode == HudMode::Simple { 14.0 } else { 16.0 } * s;
-        draw_logo(&mut canvas, header.x - 1.0 * s, header.center_y(), logo_h);
+        let logo_h = if layout.mode == HudMode::Simple { 12.5 } else { 14.0 } * s;
+        draw_logo(&mut canvas, header.x, header.center_y(), logo_h, theme);
     }
 
     let mut guard = PERF_BACKDROP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1123,7 +1112,8 @@ fn label_value(
 
 fn paint_header(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme: &GlassTheme) {
     let p = &theme.palette;
-    let logo_w = (if snap.mode == HudMode::Simple { 14.0 } else { 16.0 }) * s * (TEQUILA_LOGO_W as f32 / TEQUILA_LOGO_H as f32);
+    let logo_h = if snap.mode == HudMode::Simple { 12.5 } else { 14.0 } * s;
+    let logo_w = faye_wordmark_width(logo_h);
     let left = r.x + logo_w + 10.0 * s;
     let font = 9.5 * s;
     let stamp = if snap.mode == HudMode::Simple {
@@ -1541,7 +1531,7 @@ fn paint_vram(c: &mut Canvas, r: Rect, s: f32, vram: &VramInfo, full: bool, them
 
 fn paint_footer(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme: &GlassTheme) {
     let p = &theme.palette;
-    let cy = r.y + 7.5 * s;
+    let mut cy = r.y + 7.5 * s;
     let value = if snap.pipelines_making > 0 || snap.pipelines_queued > 0 {
         draw_text!("{} making \u{00B7} {} queued", fmt_count(snap.pipelines_making), fmt_count(snap.pipelines_queued))
     } else {
@@ -1549,12 +1539,24 @@ fn paint_footer(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme: &Gl
     };
     label_value(c, r.x, r.right(), cy, s, "Pipelines", &value, p.fg_muted, p.fg);
     if let Some(fw) = snap.framewarp.as_ref() {
-        let cy = cy + 20.0 * s;
+        cy += 20.0 * s;
         let value = match fw.detail.as_ref() {
             Some(d) => draw_text!("{} \u{00B7} {d}", fw.status_label),
             None => draw_text!("{}", fw.status_label),
         };
         label_value(c, r.x, r.right(), cy, s, "Frame Warp", &value, p.fg_muted, if fw.ok { p.fg } else { p.warn });
+    }
+    if let Some((evict_mib, compact_mib, spill_trims)) = snap.faye_vram {
+        cy += 18.0 * s;
+        let value = draw_text!("Evict {evict_mib}M \u{00B7} Compact {compact_mib}M \u{00B7} SG {spill_trims}");
+        let color = if evict_mib >= 256 {
+            p.danger
+        } else if evict_mib > 0 {
+            p.warn
+        } else {
+            p.fg
+        };
+        label_value(c, r.x, r.right(), cy, s, "FAYE 6GB", &value, p.fg_muted, color);
     }
 }
 
@@ -1852,7 +1854,7 @@ pub(crate) fn render_pipeline_progress_for_output(
     .unwrap_or_else(|| {
         let mut c = Canvas::new(canvas_w, canvas_h);
         paint_shell(&mut c, shell, scale, theme, GLASS_OPACITY);
-        let logo = draw_logo(&mut c, x - s(1.0), title_cy, s(15.0));
+        let logo = draw_logo(&mut c, x, title_cy, s(13.5), theme);
         let tx = logo.right() + s(9.0);
         c.fill_hline(tx - s(5.0), title_cy - s(5.0), 1.0, s(10.0), theme.divider);
         c.draw_text(
@@ -2269,6 +2271,7 @@ pub(crate) mod tests {
                 age_ms: 18.4,
                 warp_deg: 1.4,
             })),
+            faye_vram: Some((0, 38, 0)),
         }
     }
 

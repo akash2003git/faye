@@ -55,5 +55,10 @@ pub(crate) fn now(output: [u32; 2], window: Option<(u32, u32)>) -> Now {
         starting: false,
         world_for: frames::world_for(),
         window,
+        faye_vram: Some(tequila_overlay::FayeVramStats {
+            evicted_mib: super::strayed::bytes() >> 20,
+            compacted_mib: super::space::compacted_mib(),
+            spill_trims: card::spill_guard_trims(),
+        }),
     }
 }

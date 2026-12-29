@@ -78,6 +78,24 @@ pub(crate) fn luma([r, g, b]: [u8; 3]) -> f32 {
 }
 
 impl OverlayPalette {
+    /// Clean minimal dark slate glass default theme for Faye ("faye").
+    pub(crate) const FAYE: Self = Self {
+        name: "FAYE",
+        bg: [0x0f, 0x10, 0x15],
+        bg_elevated: [0x15, 0x17, 0x1f],
+        surface: [0x1d, 0x20, 0x2b],
+        surface_hover: [0x27, 0x2b, 0x3a],
+        border: [0x2d, 0x32, 0x44],
+        border_strong: [0x46, 0x4e, 0x68],
+        fg: [0xf4, 0xf4, 0xf6],
+        fg_muted: [0xa6, 0xad, 0xbe],
+        fg_subtle: [0x6e, 0x76, 0x8a],
+        accent: [0xa8, 0x55, 0xf7],
+        ok: [0x4a, 0xde, 0x80],
+        warn: [0xfb, 0xbf, 0x24],
+        danger: [0xf8, 0x71, 0x71],
+    };
+
     /// The Tequila launcher's default theme ("sunset").
     pub(crate) const SUNSET: Self = Self {
         name: "SUNSET",
@@ -200,6 +218,7 @@ impl OverlayPalette {
 
     pub(crate) fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "faye" => Some(Self::FAYE),
             "sunset" | "tequila" => Some(Self::SUNSET),
             "ember" => Some(Self::EMBER),
             "obsidian" => Some(Self::OBSIDIAN),
@@ -212,7 +231,7 @@ impl OverlayPalette {
     }
 
     pub(crate) fn parse(spec: &str) -> Self {
-        let mut p = Self::SUNSET;
+        let mut p = Self::FAYE;
         for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some((key, val)) = part.split_once('=') {
                 if key.eq_ignore_ascii_case("preset") {
@@ -543,7 +562,7 @@ pub(crate) fn palette() -> &'static OverlayPalette {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| OverlayPalette::parse(&s))
-            .unwrap_or(OverlayPalette::SUNSET)
+            .unwrap_or(OverlayPalette::FAYE)
     })
 }
 

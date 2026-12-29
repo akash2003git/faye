@@ -16,37 +16,14 @@
 //! `LARP_OVERLAY_THEME` presets.
 
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use super::tequila_perf::draw_text;
 use super::canvas::{Canvas, FontStyle, Rect, TextAlign};
 use super::theme::{GlassTheme, blend, glass_theme, metrics, rgba};
 use super::{Band, Panel, Place, Row, Span, Tone};
 
-/// Embedded high-DPI chrome Tequila script logo (`320×156` premultiplied RGBA,
-/// zlib-compressed from `launcher/src/assets/tequila-logo.png`).
-const TEQUILA_LOGO_W: u32 = 320;
-const TEQUILA_LOGO_H: u32 = 156;
-static TEQUILA_LOGO_ZLIB: &[u8] = include_bytes!("tequila_logo.rgba.zlib");
-
-fn tequila_logo_pixels() -> &'static [[u8; 4]] {
-    static PIXELS: OnceLock<Vec<[u8; 4]>> = OnceLock::new();
-    PIXELS.get_or_init(|| {
-        let count = (TEQUILA_LOGO_W as usize) * (TEQUILA_LOGO_H as usize);
-        let mut raw = vec![0u8; count * 4];
-        let (out, rc) = zlib_rs::decompress_slice(
-            &mut raw,
-            TEQUILA_LOGO_ZLIB,
-            zlib_rs::InflateConfig::default(),
-        );
-        if rc != zlib_rs::ReturnCode::Ok || out.len() != count * 4 {
-            return vec![[0, 0, 0, 0]; count];
-        }
-        raw.chunks_exact(4)
-            .map(|c| [c[0], c[1], c[2], c[3]])
-            .collect()
-    })
-}
+/// Typographic `FAYE` + `v0.1.0` header branding (replaces the embedded Tequila script logo).
 
 /// Logical design size of the floating Tequila F10 menu shell (before outer
 /// drop-shadow padding and resolution scaling).
@@ -1013,11 +990,15 @@ fn paint_header(canvas: &mut Canvas, model: &MenuModel, layout: &MenuLayout, the
     let p = &theme.palette;
     let cy = layout.header.center_y() + 1.0 * s;
 
-    // Chrome Tequila script logo.
-    let logo_h = 40.0 * s;
-    let logo_w = logo_h * (TEQUILA_LOGO_W as f32 / TEQUILA_LOGO_H as f32);
-    let logo_rect = Rect::new(layout.shell.x + 22.0 * s, cy - logo_h * 0.5, logo_w, logo_h);
-    canvas.draw_premul_rgba_bilinear(logo_rect, TEQUILA_LOGO_W, TEQUILA_LOGO_H, tequila_logo_pixels());
+    // Clean typographic FAYE + version badge.
+    let brand_font = 20.0 * s;
+    let ver_font = 11.0 * s;
+    let (bw, bh) = Canvas::measure_text(FontStyle::UiBold, brand_font, "FAYE");
+    let bx = layout.shell.x + 22.0 * s;
+    canvas.draw_text(bx, cy - bh * 0.5, FontStyle::UiBold, brand_font, rgba(p.fg, 255), TextAlign::Left, "FAYE");
+    let ver = draw_text!("v{}", env!("CARGO_PKG_VERSION"));
+    let (_, vh) = Canvas::measure_text(FontStyle::Numeric, ver_font, &ver);
+    canvas.draw_text(bx + bw + 8.0 * s, cy - vh * 0.5 + 2.0 * s, FontStyle::Numeric, ver_font, rgba(p.accent, 235), TextAlign::Left, &ver);
 
     // Text tabs: the active one in white over a slim horizon-gradient line.
     let tab_font = 13.5 * s;
@@ -2096,8 +2077,8 @@ fn paint_footer(
     let act_font = 12.0 * s;
     let cap_h = 22.0 * s;
 
-    // Right-aligned Tequila version & theme tag.
-    let sig = draw_text!("TEQUILA v{} · {theme_name}", env!("CARGO_PKG_VERSION"));
+    // Right-aligned Faye version & theme tag.
+    let sig = draw_text!("FAYE v{} \u{00B7} {theme_name}", env!("CARGO_PKG_VERSION"));
     let (sig_w, sig_h) = Canvas::measure_text(FontStyle::Numeric, 11.0 * s, &sig);
     let sig_x = foot.right() - 22.0 * s;
     canvas.draw_text(
@@ -3777,30 +3758,17 @@ mod tests {
     }
 
     #[test]
-    fn tequila_logo_decodes_and_blits_cleanly() {
-        let px = tequila_logo_pixels();
-        assert_eq!(px.len(), (TEQUILA_LOGO_W as usize) * (TEQUILA_LOGO_H as usize));
-        let mut opaque = 0usize;
-        for &[r, g, b, a] in px {
-            assert!(r <= a && g <= a && b <= a, "premultiplied invariant violated: {:?}", [r, g, b, a]);
-            if a > 200 {
-                opaque += 1;
-            }
-        }
-        assert!(opaque > 5000, "logo sprite unexpectedly empty ({opaque} opaque pixels)");
-        // Corner pixel should remain transparent (no white rectangle halo).
-        assert_eq!(px[0][3], 0, "top-left corner must be transparent");
-
-        let mut canvas = Canvas::new(160, 80);
-        canvas.draw_premul_rgba_bilinear(
-            Rect::new(10.0, 10.0, 110.0, 52.0),
-            TEQUILA_LOGO_W,
-            TEQUILA_LOGO_H,
-            px,
-        );
+    fn faye_wordmark_and_default_palette_render_cleanly() {
+        let p = OverlayPalette::parse("");
+        assert_eq!(p.name, "FAYE");
+        assert_eq!(OverlayPalette::from_preset("faye").unwrap().name, "FAYE");
+        assert_eq!(OverlayPalette::from_preset("sunset").unwrap().name, "SUNSET");
+        let theme = GlassTheme::from_palette(p);
+        let mut canvas = Canvas::new(160, 60);
+        canvas.draw_text(16.0, 16.0, FontStyle::UiBold, 20.0, rgba(theme.palette.fg, 255), TextAlign::Left, "FAYE");
         assert!(
-            canvas.pixels.iter().any(|p| p[3] > 200 && p[0] > 140),
-            "blitted chrome Tequila logo should paint visible bright pixels"
+            canvas.pixels.iter().any(|px| px[3] > 200 && px[0] > 180),
+            "typographic FAYE header should paint crisp visible pixels"
         );
     }
 

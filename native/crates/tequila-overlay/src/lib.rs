@@ -12,6 +12,14 @@ mod readings;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+/// Compact Faye 6 GB live VRAM telemetry (`FAYE 6GB   Evict · Compact · SG`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FayeVramStats {
+    pub evicted_mib: u64,
+    pub compacted_mib: u64,
+    pub spill_trims: u64,
+}
+
 /// How the game stands, as far as the panels say anything of it.
 #[derive(Clone, Debug, Default)]
 pub struct Now {
@@ -51,6 +59,8 @@ pub struct Now {
     pub world_for: Option<Duration>,
     /// The window's dots an inch, and how high it is inside.
     pub window: Option<(u32, u32)>,
+    /// Compact Faye 6 GB live VRAM telemetry (evicted MiB, compacted MiB, SpillGuard trims).
+    pub faye_vram: Option<FayeVramStats>,
 }
 
 pub use dlss::{DLSS, FSR, XESS};
@@ -96,6 +106,10 @@ pub(crate) fn optimization(name: &str) -> bool {
 
 pub(crate) fn world_drawn_for() -> Option<Duration> {
     of(|n| n.world_for)
+}
+
+pub(crate) fn faye_vram_stats() -> Option<(u64, u64, u64)> {
+    of(|n| n.faye_vram.map(|v| (v.evicted_mib, v.compacted_mib, v.spill_trims)))
 }
 
 mod dlss {

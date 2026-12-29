@@ -17,6 +17,10 @@
 
 mod submitzones;
 mod submitahead;
+
+pub(crate) fn faye_vram_stats() -> Option<(u64, u64, u64)> {
+    None
+}
 pub mod framewaits;
 mod abtest;
 #[cfg(feature = "aftermath")]
