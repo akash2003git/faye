@@ -107,15 +107,26 @@ $fayeEnv = [ordered]@{
     LARP_ANISO             = '16'
     LARP_ANISO_ALL         = '1'
     # Visual Parity guards (prevent stale settings.ini values from degrading Series S parity).
-    LARP_DRAW_SCALE        = '100%'
-    LARP_CROWD_DENSITY     = '100%'
-    LARP_TRAFFIC_DENSITY   = '100%'
-    LARP_RAY_TRACING       = 'hardware'
-    # Explicitly off until Phase 1 SpillGuard + 5-tier WDDM residency lands.
-    LARP_PC_VRAM_6GB_OPT   = '0'
-    LARP_PC_STATIC_ANISO   = '1'
-    LARP_CSM_NO_HALFRES    = '1'
-    LARP_RT_STEADY_OBJECTS = '1'
+    LARP_DRAW_SCALE         = '100%'
+    LARP_CROWD_DENSITY      = '100%'
+    LARP_TRAFFIC_DENSITY    = '100%'
+    LARP_RAY_TRACING        = 'hardware'
+    # Phase 1: 6 GB VRAM Survival (5-tier WDDM residency, closed-loop SpillGuard, WDDM reservation,
+    # cold/boot-orphan RT demotion, zombie view reaper, steady areas, and 16 GB RAM DXCache trim).
+    LARP_PC_VRAM_6GB_OPT    = '0'
+    LARP_RESIDENCY_PRIORITY = '1'
+    LARP_PC_SPILL_TRIM      = '1'
+    LARP_PC_ADAPTIVE_PACE   = '1'
+    LARP_COLD_RTDS_DEMOTE   = '1'
+    FAYE_STALE_RT_DEMOTE    = '1'
+    FAYE_VRAM_RESERVE       = '1'
+    LARP_REAP_ZOMBIE_VIEWS  = '1'
+    FAYE_STEADY_AREAS       = '1'
+    FAYE_RAM_TRIM           = '1'
+    LARP_RAM_TRIM           = 'driver-cache'
+    LARP_PC_STATIC_ANISO    = '1'
+    LARP_CSM_NO_HALFRES     = '1'
+    LARP_RT_STEADY_OBJECTS  = '1'
 }
 
 switch ($Denoiser) {

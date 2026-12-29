@@ -118,8 +118,8 @@ extern "system" fn take() {
 /// # Safety
 /// The program of the build `blake3` is mapped at `base` and nothing of it runs yet.
 pub(super) unsafe fn install(blake3: &str, base: usize) {
-    if !super::enabled("LARP_STEADY_AREAS") {
-        tracing::info!("steady areas: off (LARP_STEADY_AREAS)");
+    if !super::enabled("LARP_STEADY_AREAS") || !super::enabled("FAYE_STEADY_AREAS") {
+        tracing::info!("steady areas: off (LARP_STEADY_AREAS / FAYE_STEADY_AREAS)");
         return;
     }
     if blake3 != KNOWN_BLAKE3 {

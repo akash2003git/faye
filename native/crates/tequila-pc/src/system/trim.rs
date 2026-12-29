@@ -54,11 +54,17 @@ static MODE: AtomicU8 = AtomicU8::new(0);
 /// Bytes that went back since the start.
 static WENT: AtomicU64 = AtomicU64::new(0);
 
+fn ram_trim_allowed() -> bool {
+    !std::env::var("FAYE_RAM_TRIM")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
 /// Counts at once.
 pub(crate) fn set(mode: Mode) {
     static THREAD: Once = Once::new();
-    MODE.store(mode as u8, Relaxed);
-    if mode != Mode::Off {
+    let effective = if ram_trim_allowed() { mode } else { Mode::Off };
+    MODE.store(effective as u8, Relaxed);
+    if effective != Mode::Off {
         THREAD.call_once(|| {
             if let Err(e) = std::thread::Builder::new().name("pc-trim".into()).spawn(work) {
                 tracing::warn!("system: no memory goes back to Windows: {e}");
