@@ -44,6 +44,16 @@ pub(super) struct Bytes {
     pub(super) len: u64,
 }
 
+/// A GPU-side tile copy executed strictly ahead of tile remappings on [`Mapper`]'s COPY queue.
+#[derive(Clone)]
+pub(super) struct CopyOp {
+    pub(super) dst: ID3D12Resource,
+    pub(super) dst_offset: u64,
+    pub(super) src: ID3D12Resource,
+    pub(super) src_offset: u64,
+    pub(super) bytes: u64,
+}
+
 /// Both ranges use the same offset in the same staging and destination buffers.
 /// Never bridge a gap, even one byte of it may belong to the GPU.
 fn joined(a: u64, len: u64, b: u64, bytes: u64) -> Option<(u64, u64)> {
@@ -58,6 +68,7 @@ struct CopyList {
     list: ID3D12GraphicsCommandList,
     // ExecuteCommandLists does not keep the source or destination alive.
     _copies: Vec<Bytes>,
+    _ops: Vec<CopyOp>,
 }
 
 #[derive(Default)]
@@ -109,9 +120,44 @@ impl Copier {
             mapper.queue.ExecuteCommandLists(&[Some(list.cast().map_err(err("the copies' list"))?)]);
             mapper.copied.fetch_add(copies.len() as u64, Relaxed);
             mapper.copied_bytes.fetch_add(copies.iter().map(|b| b.len).sum(), Relaxed);
-            self.under_way.push_back(CopyList { value, memory, list, _copies: copies });
+            self.under_way.push_back(CopyList { value, memory, list, _copies: copies, _ops: Vec::new() });
         }
         Ok(())
+    }
+
+    fn prepare_ops(
+        &mut self,
+        mapper: &Mapper,
+        ops: &[CopyOp],
+    ) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, ID3D12CommandList, Vec<CopyOp>), String> {
+        // SAFETY: only this submitter records lists. The fence covers every use of a recycled allocator.
+        // Both buffers remain alive through execution and the ranges are within their respective heaps.
+        unsafe {
+            let (memory, list) = if let Some(used) = self.retire(mapper.done()) {
+                used.memory.Reset().map_err(err("compaction copy allocator reset"))?;
+                used.list.Reset(&used.memory, None).map_err(err("compaction copy list reset"))?;
+                if mapper.recycle && !used._copies.is_empty() {
+                    self.spare = used._copies;
+                    self.spare.clear();
+                }
+                (used.memory, used.list)
+            } else {
+                let mut device: Option<ID3D12Device> = None;
+                mapper.queue.GetDevice(&mut device).map_err(err("the mapping queue's device"))?;
+                let device = device.ok_or("no device for compaction copies")?;
+                let memory = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY).map_err(err("compaction copy allocator"))?;
+                let list = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &memory, None).map_err(err("compaction copy list"))?;
+                (memory, list)
+            };
+            let mut held = Vec::with_capacity(ops.len());
+            for op in ops {
+                list.CopyBufferRegion(&op.dst, op.dst_offset, &op.src, op.src_offset, op.bytes);
+                held.push(op.clone());
+            }
+            list.Close().map_err(err("compaction copy list close"))?;
+            let cmd: ID3D12CommandList = list.cast().map_err(err("compaction copy list cast"))?;
+            Ok((memory, list, cmd, held))
+        }
     }
 }
 
@@ -608,6 +654,102 @@ impl Mapper {
         unsafe { self.fence.GetCompletedValue() }
     }
 
+    /// Non-blocking GPU-to-GPU tile copy + in-order `UpdateTileMappings` on [`Mapper`]'s COPY queue
+    /// for background `space.rs` live compaction. If `pc-mapper` currently holds `self.telling`,
+    /// yields `Ok(None)` immediately so compaction never blocks frame submission across a WDDM stall.
+    pub(super) fn try_copy_and_map(
+        &self,
+        ops: &[CopyOp],
+        maps: &[(ID3D12Resource, Option<ID3D12Heap>, Row)],
+    ) -> Result<Option<u64>, String> {
+        if ops.is_empty() && maps.is_empty() {
+            return Ok(Some(self.told.load(Acquire)));
+        }
+        let mut scratch = match self.telling.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        // Prepare and close the COPY list BEFORE touching `pending` or bumping `p.value`, so any
+        // error never strands a wait-before-signal consumer on an unsignalled fence target.
+        let prepared = if !ops.is_empty() {
+            Some(scratch.copier.prepare_ops(self, ops)?)
+        } else {
+            None
+        };
+        let (prior, value) = {
+            let mut p = self.pending();
+            p.value += 1;
+            p.wanted = false;
+            let batch = std::mem::take(&mut p.batch);
+            p.batch.rows = std::mem::take(&mut scratch.pending_rows);
+            p.batch.copies = std::mem::take(&mut scratch.copier.spare);
+            if self.recycle && let Ok(mut spare) = self.sources.try_lock() {
+                p.batch.sources = std::mem::take(&mut spare);
+            }
+            (batch, p.value - 1)
+        };
+        // Flush any earlier pending mappings and staged copies first so our compaction copies read
+        // up-to-date data in strict COPY-queue order.
+        if !prior.rows.is_empty() {
+            self.batch(&prior, &mut scratch);
+        }
+        if self.reuse {
+            scratch.pending_rows = prior.rows;
+            scratch.pending_rows.clear();
+        }
+        let prior_copied = if prior.copies.is_empty() {
+            Ok(())
+        } else {
+            scratch.copier.run(self, value, prior.copies)
+        };
+        // Execute compaction CopyBufferRegion list strictly BEFORE the destination UpdateTileMappings.
+        if let Some((memory, list, cmd, held)) = prepared {
+            // SAFETY: closed COPY command list on our COPY queue; `held` keeps resources alive until `value`.
+            unsafe { self.queue.ExecuteCommandLists(&[Some(cmd)]) };
+            self.copied.fetch_add(held.len() as u64, Relaxed);
+            self.copied_bytes.fetch_add(held.iter().map(|op| op.bytes).sum(), Relaxed);
+            scratch.copier.under_way.push_back(CopyList { value, memory, list, _copies: Vec::new(), _ops: held });
+        }
+        if !maps.is_empty() {
+            let mut map_batch = Batch::default();
+            map_batch.sources.reserve(maps.len());
+            map_batch.rows.reserve(maps.len());
+            for (i, (buf, heap, row)) in maps.iter().enumerate() {
+                map_batch.sources.push((buf.clone(), heap.clone()));
+                map_batch.rows.push((i, *row));
+            }
+            self.batch(&map_batch, &mut scratch);
+        }
+        // SAFETY: our queue and fence.
+        let done = unsafe { self.queue.Signal(&self.fence, value) }.map_err(err("compaction mapping signal"));
+        self.told.store(value, Release);
+        let mut sources = prior.sources;
+        if !self.release_after_unlock {
+            sources.clear();
+        }
+        drop(scratch);
+        sources.clear();
+        if self.recycle && let Ok(mut spare) = self.sources.try_lock() {
+            std::mem::swap(&mut *spare, &mut sources);
+        }
+        match (prior_copied, done) {
+            (Err(copy), Err(signal)) => Err(format!("{copy}; {signal}")),
+            (copied, done) => copied.and(done).map(|()| Some(value)),
+        }
+    }
+
+    /// Waits on the CPU until the COPY queue fence reaches at least `target` without taking `telling`.
+    pub(super) fn wait_cpu(&self, target: u64) {
+        if target == 0 || self.done() >= target {
+            return;
+        }
+        // SAFETY: our fence; null event blocks until `target` completes.
+        if let Err(why) = unsafe { self.fence.SetEventOnCompletion(target, Default::default()) } {
+            tracing::warn!(%why, target, "PC renderer: failed to wait for compaction fence");
+        }
+    }
+
     /// Waits until everything asked for so far is done: before a buffer or a heap of it goes.
     pub(super) fn settle(&self) {
         if let Err(why) = self.tell() {
@@ -1085,6 +1227,65 @@ pub(super) mod tests {
         }
         worker.join().unwrap();
         println!("{}", m.line());
+        let said = gpu.complaints();
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    #[test]
+    fn try_copy_and_map_copies_and_remaps_in_strict_order_without_complaints() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+        let Some(gpu) = Gpu::get() else { return };
+        let m = Mapper::new(&gpu.device).expect("a mapper");
+        let row = |to, from, tiles| Row { to, from, tiles };
+        const TILE: u64 = 65536;
+        let desc = |size: u64| D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let (window, src_heap, dst_heap, src_buf, dst_buf) = unsafe {
+            let mut window: Option<ID3D12Resource> = None;
+            gpu.device.CreateReservedResource(&desc(4 * TILE), D3D12_RESOURCE_STATE_COMMON, None, &mut window).unwrap();
+            let heap_desc = D3D12_HEAP_DESC {
+                SizeInBytes: 2 * TILE,
+                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                Alignment: TILE,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            };
+            let (mut sh, mut dh) = (None, None);
+            gpu.device.CreateHeap(&heap_desc, &mut sh).unwrap();
+            gpu.device.CreateHeap(&heap_desc, &mut dh).unwrap();
+            let (sh, dh): (ID3D12Heap, ID3D12Heap) = (sh.unwrap(), dh.unwrap());
+            let (mut sb, mut db): (Option<ID3D12Resource>, Option<ID3D12Resource>) = (None, None);
+            gpu.device.CreatePlacedResource(&sh, 0, &desc(2 * TILE), D3D12_RESOURCE_STATE_COMMON, None, &mut sb).unwrap();
+            gpu.device.CreatePlacedResource(&dh, 0, &desc(2 * TILE), D3D12_RESOURCE_STATE_COMMON, None, &mut db).unwrap();
+            (window.unwrap(), sh, dh, sb.unwrap(), db.unwrap())
+        };
+        // Map window tile 0 -> src_heap tile 1 and write a pattern.
+        m.map(&window, Some(&src_heap), &[row(0, 1, 1)]);
+        m.settle();
+        let pattern = vec![0x5Au8; 256];
+        gpu.write_buffer(&window, 128, &pattern);
+        // While telling is held, try_copy_and_map must yield Ok(None) immediately without blocking.
+        {
+            let _held = m.telling.lock().unwrap();
+            let op = CopyOp { dst: dst_buf.clone(), dst_offset: 0, src: src_buf.clone(), src_offset: TILE, bytes: TILE };
+            assert_eq!(m.try_copy_and_map(&[op], &[(window.clone(), Some(dst_heap.clone()), row(0, 0, 1))]).unwrap(), None);
+        }
+        // Now relocate src_heap tile 1 -> dst_heap tile 0 and remap window tile 0 -> dst_heap tile 0.
+        let op = CopyOp { dst: dst_buf.clone(), dst_offset: 0, src: src_buf.clone(), src_offset: TILE, bytes: TILE };
+        let fence = m.try_copy_and_map(&[op], &[(window.clone(), Some(dst_heap.clone()), row(0, 0, 1))]).unwrap().expect("submitted");
+        m.before(&gpu.queue).unwrap();
+        assert_eq!(gpu.read_buffer(&window, 128, 256), pattern);
+        m.wait_cpu(fence);
+        assert!(m.done() >= fence);
+        m.retire_copies();
         let said = gpu.complaints();
         assert!(said.is_empty(), "{said:?}");
     }
