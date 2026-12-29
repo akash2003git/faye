@@ -40,6 +40,7 @@ param(
     [string]$PipelineList = $env:TEQUILA_NATIVE_LIST,
     [switch]$SkipCli,
     [switch]$SkipNative,
+    [switch]$BundleNative,
     [switch]$Stage,
     [switch]$Help
 )
@@ -189,8 +190,14 @@ $plainPaths = @{
 }
 $cgu = if ($Lto -eq 'fat') { '1' } else { '16' }
 
+$shouldBundleNative = if ($PSBoundParameters.ContainsKey('BundleNative')) {
+    [bool]$BundleNative
+} else {
+    $Lto -eq 'fat'
+}
+
 Write-Host "=== FAYE BUILD ($buildId) ===" -ForegroundColor Magenta
-Write-Host "  CPU:    $resolvedCpu   LTO: $Lto (CGU=$cgu)" -ForegroundColor Yellow
+Write-Host "  CPU:    $resolvedCpu   LTO: $Lto (CGU=$cgu)   BundleNative: $shouldBundleNative" -ForegroundColor Yellow
 Write-Host "  DXC:    $dxc" -ForegroundColor DarkGray
 Write-Host "  Target: $TargetDir" -ForegroundColor DarkGray
 if ($resolvedD3D12) {
@@ -244,9 +251,12 @@ if (-not $SkipCli) {
         TEQUILA_BUILD_ID                    = $buildId
     } + $plainPaths
 
-    if ((Test-Path -LiteralPath (Join-Path $NativeOutput 'tequila_native.dll') -PathType Leaf) -and
+    if ($shouldBundleNative -and
+        (Test-Path -LiteralPath (Join-Path $NativeOutput 'tequila_native.dll') -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $NativeOutput 'tequila-native.exe') -PathType Leaf)) {
         $cliEnv['TEQUILA_NATIVE_DIR'] = $NativeOutput
+    } else {
+        $cliEnv['TEQUILA_NATIVE_DIR'] = $null
     }
     if ($resolvedD3D12) { $cliEnv['TEQUILA_NATIVE_D3D12'] = $resolvedD3D12 }
     if ($PipelineList) { $cliEnv['TEQUILA_NATIVE_LIST'] = $PipelineList }
@@ -267,7 +277,8 @@ if ($Stage) {
     $stageDir = Join-Path $RepoRoot 'dist\faye'
     $stageNative = Join-Path $stageDir 'native'
     $stageD3D12 = Join-Path $stageNative 'D3D12'
-    New-Item -ItemType Directory -Force -Path $stageD3D12 | Out-Null
+    $stageCliD3D12 = Join-Path $stageDir 'D3D12'
+    New-Item -ItemType Directory -Force -Path $stageD3D12, $stageCliD3D12 | Out-Null
     foreach ($pair in @(
         @((Join-Path $CliOutput 'tequila.exe'), (Join-Path $stageDir 'tequila.exe')),
         @((Join-Path $NativeOutput 'tequila_native.dll'), (Join-Path $stageNative 'tequila_native.dll')),
@@ -279,6 +290,7 @@ if ($Stage) {
     }
     if ($resolvedD3D12) {
         Copy-Item -LiteralPath $resolvedD3D12 -Destination (Join-Path $stageD3D12 'D3D12Core.dll') -Force
+        Copy-Item -LiteralPath $resolvedD3D12 -Destination (Join-Path $stageCliD3D12 'D3D12Core.dll') -Force
     }
     Write-Host "`nStaged Faye binaries to $stageDir" -ForegroundColor Magenta
 }

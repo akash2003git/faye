@@ -35,13 +35,13 @@ Print the resolved environment and command without executing `tequila.exe`.
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('play', 'precompile', 'pack', 'logs', 'config')]
+    [ValidateSet('play', 'precompile', 'pack', 'nvprofile', 'logs', 'config')]
     [string]$Command = 'config',
 
     [ValidateSet('series-s', 'balanced')]
     [string]$Profile = 'series-s',
 
-    [ValidateSet('vanilla', 'reblur', 'rr')]
+    [ValidateSet('vanilla', 'reblur', 'rr', 'rr-force')]
     [string]$Denoiser = 'vanilla',
 
     [string]$GameDir = $env:LARP_GAME_DIR,
@@ -83,28 +83,39 @@ function Resolve-CliExe {
 }
 
 # Build the RTX 3060 6 GB + i7-11800H baseline environment (SPEC.md Visual Parity Contract).
-$upscalerScale = if ($Profile -eq 'balanced') { 'balanced' } else { 'quality' }
+# LARP_UPSCALER_SCALE expects a numeric scale factor in [0.33, 1.0] (not text preset names):
+# 0.6667 = DLSS Quality (1280x720 -> 1920x1080), 0.58 = DLSS Balanced.
+$upscalerScale = if ($Profile -eq 'balanced') { '0.58' } else { '0.6667' }
+
+$FayeLogDir = Join-Path $env:LOCALAPPDATA 'faye\logs'
 
 $fayeEnv = [ordered]@{
-    LARP_ENGINE              = 'native'
-    LARP_GAME_DIR            = $GameDir
-    LARP_RESOLUTION          = '1920x1080'
-    LARP_HDR                 = 'off'
-    LARP_FRAME_RATE          = '30'
-    LARP_UPSCALER            = 'dlss'
-    LARP_UPSCALER_SCALE      = $upscalerScale
-    LARP_DLSS_PRESET         = 'k'
-    LARP_DLSS_INT8           = '0'
-    LARP_FSR4_INT8           = 'off'
-    LARP_FRAME_GENERATION    = 'off'
-    LARP_MIP_BIAS            = 'stable'
-    LARP_TEXTURE_DETAIL      = 'full'
+    LARP_ENGINE            = 'native'
+    LARP_GAME_DIR          = $GameDir
+    LARP_RESOLUTION        = '1920x1080'
+    LARP_HDR               = 'off'
+    LARP_FRAME_RATE        = '30'
+    LARP_UPSCALER          = 'dlss'
+    LARP_UPSCALER_SCALE    = $upscalerScale
+    LARP_DLSS_PRESET       = 'k'
+    LARP_FSR4_INT8         = 'off'
+    LARP_FRAME_GENERATION  = 'off'
+    LARP_SHARPENING        = 'off'
+    LARP_REFLEX            = 'boost'
+    LARP_MIP_BIAS          = 'stable'
+    LARP_TEXTURE_DETAIL    = 'full'
+    LARP_ANISO             = '16'
+    LARP_ANISO_ALL         = '1'
+    # Visual Parity guards (prevent stale settings.ini values from degrading Series S parity).
+    LARP_DRAW_SCALE        = '100%'
+    LARP_CROWD_DENSITY     = '100%'
+    LARP_TRAFFIC_DENSITY   = '100%'
+    LARP_RAY_TRACING       = 'hardware'
     # Explicitly off until Phase 1 SpillGuard + 5-tier WDDM residency lands.
-    LARP_PC_VRAM_6GB_OPT     = '0'
-    LARP_PC_STATIC_ANISO     = '1'
-    LARP_CSM_NO_HALFRES      = '1'
-    LARP_RT_STEADY_OBJECTS   = '1'
-    LARP_SHADER_CACHE_MAX_MB = '2048'
+    LARP_PC_VRAM_6GB_OPT   = '0'
+    LARP_PC_STATIC_ANISO   = '1'
+    LARP_CSM_NO_HALFRES    = '1'
+    LARP_RT_STEADY_OBJECTS = '1'
 }
 
 switch ($Denoiser) {
@@ -119,6 +130,10 @@ switch ($Denoiser) {
     }
     'rr' {
         $fayeEnv['LARP_RR'] = 'on'
+        Write-Host '  Note: LARP_RR=on auto-pauses on <9.5 GiB GPUs under VRAM pressure; use -Denoiser rr-force to override.' -ForegroundColor DarkYellow
+    }
+    'rr-force' {
+        $fayeEnv['LARP_RR'] = 'force'
     }
 }
 
@@ -173,7 +188,22 @@ switch ($Command) {
         if (-not $DryRun -and -not (Test-Path -LiteralPath $gameExe -PathType Leaf)) {
             throw "Game executable not found at '$gameExe'. Pass -GameDir or set LARP_GAME_DIR."
         }
+        $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+        $logPath = Join-Path $FayeLogDir "faye-$stamp.log"
+        if (-not $DryRun) {
+            New-Item -ItemType Directory -Force -Path $FayeLogDir | Out-Null
+        }
+        $fayeEnv['LARP_LOG_FILE'] = $logPath
+        Write-Host "  LogFile:   $logPath" -ForegroundColor DarkGray
         $cliArgs = @('run', $gameExe, '--execute', '--console', 'series-s')
+        if ($ExtraArgs) { $cliArgs += $ExtraArgs }
+        Invoke-WithFayeEnv $cliExe $cliArgs
+    }
+
+    'nvprofile' {
+        $cliExe = Resolve-CliExe
+        if (-not $cliExe) { throw "tequila.exe not found. Run '.\scripts\build-faye.ps1' first." }
+        $cliArgs = @('nvprofile')
         if ($ExtraArgs) { $cliArgs += $ExtraArgs }
         Invoke-WithFayeEnv $cliExe $cliArgs
     }
@@ -199,6 +229,7 @@ switch ($Command) {
 
     'logs' {
         $searchRoots = @(
+            $FayeLogDir,
             $env:LARP_DATA_DIR,
             (Join-Path $RepoRoot 'logs'),
             (Join-Path $env:LOCALAPPDATA 'larp\data'),
