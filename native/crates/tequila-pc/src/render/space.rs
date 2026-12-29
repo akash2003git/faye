@@ -132,21 +132,38 @@ fn capacity() -> u64 {
     card::get().map_or(0, |card| limit::of(card.memory))
 }
 
+/// Soft cap on individually dealt local VRAM heaps (`b.local`) under `Pressure::Small` (`FAYE_SPACE_LOCAL_CAP_MB`).
+/// On `<= 6.25 GiB` physical VRAM cards, defaults to `1408 MiB` with BEER/REBLUR active or `1536 MiB` otherwise;
+/// `0` disables the cap (uncapped).
+fn local_cap_bytes(value: Option<&str>, physical: u64, reblur: bool) -> u64 {
+    if let Some(mb) = value.and_then(|v| v.trim().parse::<u64>().ok()) {
+        return mb.saturating_mul(1 << 20);
+    }
+    if physical != 0 && physical <= (6400 << 20) {
+        if reblur { 1408 << 20 } else { 1536 << 20 }
+    } else {
+        0
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Placement {
     spill: bool,
     rr_reserve: bool,
     rr_local: u64,
+    local_cap: u64,
     guard_ahead: bool,
 }
 
 impl Placement {
     fn new() -> Self {
         use super::dlss_inputs::says;
+        let reblur = super::beer_perf::requested() || super::raw::reblur::requested();
         Self {
             spill: says("LARP_PC_SPACE_SPILL"),
             rr_reserve: says("LARP_PC_SPACE_RR_RESERVE"),
             rr_local: rr_local(std::env::var("LARP_PC_SPACE_RR_LOCAL_MB").ok().as_deref(), limit::trims().tune_8gb),
+            local_cap: local_cap_bytes(std::env::var("FAYE_SPACE_LOCAL_CAP_MB").ok().as_deref(), card::physical_vram_bytes(), reblur),
             guard_ahead: says("LARP_PC_SPACE_GUARD_AHEAD"),
         }
     }
@@ -157,7 +174,7 @@ impl Placement {
         }
         match pressure {
             Pressure::Normal => false,
-            Pressure::Small => self.rr_reserve && rr && local >= self.rr_local,
+            Pressure::Small => (self.local_cap != 0 && local >= self.local_cap) || (self.rr_reserve && rr && local >= self.rr_local),
             Pressure::Tight => true,
         }
     }
@@ -185,15 +202,15 @@ const SPILLS: u64 = 8 << 30;
 const LOOKED: Duration = Duration::from_millis(50);
 
 /// Physical GDDR6 headroom margin (in MiB) preserved when `LARP_PC_SPILL_TRIM=1` is active.
-/// `FAYE_SPACE_SPILL_PHYS_MARGIN_MB=0` disables physical-headroom placement and restores the
-/// legacy DXGI-budget margin (`card::trim_short`).
+/// Defaults to `384` MiB (`5,994 - 384 = 5,610 MiB` on RTX 3060 6 GB) to protect against sudden
+/// `textures`/`files` spikes; `FAYE_SPACE_SPILL_PHYS_MARGIN_MB=0` restores the legacy DXGI margin.
 fn space_spill_phys_margin_mb() -> u64 {
     static MB: OnceLock<u64> = OnceLock::new();
     *MB.get_or_init(|| {
         std::env::var("FAYE_SPACE_SPILL_PHYS_MARGIN_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(256)
+            .unwrap_or(384)
     })
 }
 
@@ -355,13 +372,14 @@ impl Heap {
     }
 }
 
+fn parse_compact_enabled(val: Option<&str>) -> bool {
+    !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
 /// Enables GPU COPY-queue live `space` compaction (`FAYE_SPACE_COMPACT=0` disables).
 fn compact_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !std::env::var("FAYE_SPACE_COMPACT")
-            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-    })
+    *ON.get_or_init(|| parse_compact_enabled(std::env::var("FAYE_SPACE_COMPACT").ok().as_deref()))
 }
 
 /// Compaction thresholds scaled for Faye's `1 MiB` (`16`-tile) dealt heaps.
@@ -4097,7 +4115,7 @@ mod tests {
     fn only_small_cards_spill_and_tight_refill_never_falls_back_to_local() {
         use Pressure::*;
         const CAP: u64 = 7400 << 20;
-        let all = Placement { spill: true, rr_reserve: true, rr_local: rr_local(None, true), guard_ahead: true };
+        let all = Placement { spill: true, rr_reserve: true, rr_local: rr_local(None, true), local_cap: 0, guard_ahead: true };
         assert_eq!(all.rr_local, 1792 << 20);
         let legacy = Placement { rr_local: rr_local(None, false), ..all };
         assert_eq!(legacy.rr_local, 1408 << 20);
@@ -4151,7 +4169,7 @@ mod tests {
     #[test]
     fn buffers_stay_on_a_small_card_until_it_is_short_itself() {
         use Pressure::*;
-        let place = Placement { spill: true, rr_reserve: true, rr_local: RR_LOCAL, guard_ahead: true };
+        let place = Placement { spill: true, rr_reserve: true, rr_local: RR_LOCAL, local_cap: 0, guard_ahead: true };
         for (card, room) in SMALL_CARDS {
             for fg in [false, true] {
                 // The caches are going: first below their line, then up to where that ends.
@@ -4577,6 +4595,40 @@ mod tests {
         assert!(space.lock().retiring_tiles.is_empty(), "all vacated source tiles should retire after FRAMES + fence");
         assert!(space.line().contains("compacted ("), "telemetry line must report compacted tiles");
         assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn placement_honors_local_cap_and_compact_kill_switches() {
+        let phys_6gb = 5_994 * MIB;
+        // Defaults on 6 GB card: 1536 MiB vanilla, 1408 MiB REBLUR; >6.25 GiB card uncapped (0).
+        assert_eq!(local_cap_bytes(None, phys_6gb, false), 1536 * MIB);
+        assert_eq!(local_cap_bytes(None, phys_6gb, true), 1408 * MIB);
+        assert_eq!(local_cap_bytes(None, 8_192 * MIB, false), 0);
+        // Explicit override & kill-switch (=0).
+        assert_eq!(local_cap_bytes(Some("1664"), phys_6gb, true), 1664 * MIB);
+        assert_eq!(local_cap_bytes(Some("0"), phys_6gb, true), 0);
+
+        let p_vanilla = Placement { spill: true, rr_reserve: true, rr_local: 1408 * MIB, local_cap: 1536 * MIB, guard_ahead: true };
+        assert!(!p_vanilla.beside(Pressure::Small, phys_6gb, 1535 * MIB, false));
+        assert!(p_vanilla.beside(Pressure::Small, phys_6gb, 1536 * MIB, false));
+        assert!(!p_vanilla.beside(Pressure::Normal, phys_6gb, 2000 * MIB, false));
+
+        let p_reblur = Placement { local_cap: 1408 * MIB, ..p_vanilla };
+        assert!(!p_reblur.beside(Pressure::Small, phys_6gb, 1407 * MIB, false));
+        assert!(p_reblur.beside(Pressure::Small, phys_6gb, 1408 * MIB, false));
+
+        let p_uncapped = Placement { local_cap: 0, ..p_vanilla };
+        assert!(!p_uncapped.beside(Pressure::Small, phys_6gb, 2400 * MIB, false));
+
+        // 384 MiB physical margin ceiling: 5,994 - 384 = 5,610 MiB.
+        assert!(LocalRoom::fits_for(5_610 * MIB, 5_226 * MIB, phys_6gb, true, 384));
+        assert!(!LocalRoom::fits_for(5_611 * MIB, 5_226 * MIB, phys_6gb, true, 384));
+
+        // FAYE_SPACE_COMPACT kill-switch parsing.
+        assert!(parse_compact_enabled(None));
+        assert!(parse_compact_enabled(Some("1")));
+        assert!(!parse_compact_enabled(Some("0")));
+        assert!(!parse_compact_enabled(Some("off")));
     }
 
     #[test]
