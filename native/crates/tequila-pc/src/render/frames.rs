@@ -244,8 +244,16 @@ static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 /// A frame is over; `draws`: all since the start.
 pub(super) fn ends(draws: u64) {
+    thread_local! {
+        static HINTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !HINTED.get() {
+        HINTED.set(true);
+        crate::engine::corepolicy::hint_frame_thread();
+    }
     crate::mods::late_plugins::refresh();
     let of_it = draws.saturating_sub(DRAWN.swap(draws, Relaxed));
+    super::menucap::after_present(of_it);
     if of_it >= WORLD {
         IN_THE_WORLD.store(true, Relaxed);
         WORLD_SINCE.get_or_init(|| {

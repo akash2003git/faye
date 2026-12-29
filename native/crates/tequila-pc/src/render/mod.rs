@@ -52,6 +52,7 @@ mod nvidia_files;
 mod device;
 pub mod formats;
 pub mod joined;
+mod menucap;
 pub mod pack;
 pub mod pipelines;
 pub mod plan;

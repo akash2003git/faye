@@ -415,15 +415,37 @@ fn wait_timer(timer: &OwnedHandle, time: Duration) -> bool {
 }
 
 /// Whether the high-resolution timer did the sleeping. Older Windows versions can reject the flag.
+/// Controlled by `FAYE_HIGH_RES_TIMER` (default `1`) and upstream `LARP_PC_PACE_HIRES` (default `1`).
+fn high_res_timer_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| on("FAYE_HIGH_RES_TIMER") && on("LARP_PC_PACE_HIRES"))
+}
+
 fn sleep_most(time: Duration) -> bool {
     thread_local! {
-        static TIMER: Option<OwnedHandle> = timer(on("LARP_PC_PACE_HIRES"));
+        static TIMER: Option<OwnedHandle> = timer(high_res_timer_on());
     }
     let precise = TIMER.try_with(|t| t.as_ref().is_some_and(|t| wait_timer(t, time))).unwrap_or(false);
     if !precise {
         std::thread::sleep(time);
     }
     precise
+}
+
+/// Sleeps cleanly until `deadline` using the thread-local high-resolution waitable timer plus
+/// a 400 us spin tail (AMER `hiwait` precision) when `FAYE_HIGH_RES_TIMER=1`, or 1.5 ms legacy fallback.
+pub(super) fn sleep_until(deadline: Instant) {
+    let now = Instant::now();
+    if deadline <= now {
+        return;
+    }
+    let margin = if high_res_timer_on() { Duration::from_micros(400) } else { AWAKE };
+    if let Some(most) = deadline.saturating_duration_since(now).checked_sub(margin).filter(|m| !m.is_zero()) {
+        sleep_most(most);
+    }
+    while Instant::now() < deadline {
+        std::hint::spin_loop();
+    }
 }
 
 /// How long the thread stays awake at the end of the next wait for it, if it slept so much longer than it wanted at this one.
