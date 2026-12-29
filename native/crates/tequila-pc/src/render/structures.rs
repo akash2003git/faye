@@ -1405,9 +1405,7 @@ impl Recorder {
                 let address = r.space.title_address(self.arguments_in(object, 0));
                 self.reach("a ray structure's size", address, 8);
                 self.answers_at(address, 8);
-                if let Some(p) = r.space.pointer(address) {
-                    p.cast::<u64>().write_unaligned(0);
-                }
+                let _ = r.space.write_zero_u64(address);
                 let (Some((buffer, to)), Some(bench)) = (r.space.place(address), &self.bench) else {
                     r.why("a structure's smaller size has nowhere to go");
                     continue;

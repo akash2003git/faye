@@ -720,6 +720,7 @@ impl Mapper {
                 map_batch.rows.push((i, *row));
             }
             self.batch(&map_batch, &mut scratch);
+            self.asked.fetch_add(maps.len() as u64, Relaxed);
         }
         // SAFETY: our queue and fence.
         let done = unsafe { self.queue.Signal(&self.fence, value) }.map_err(err("compaction mapping signal"));

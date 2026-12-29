@@ -1025,15 +1025,37 @@ impl Buffers {
         self.space.shadows.as_ref().is_some_and(|s| s.populated.load(Acquire))
     }
 
+    /// Returns the remaining byte extent from `address` to the end of the largest live non-shown
+    /// buffer covering `address` (used by `root_uav` to pin the exact live buffer tail against
+    /// live `space` compaction without over-pinning neighboring static granules).
+    pub(crate) fn extent_of(&self, address: u64) -> Option<u64> {
+        let mut max_rem = 0u64;
+        for shard in &self.books.shards {
+            let b = shard.lock().unwrap_or_else(|e| e.into_inner());
+            for &(at, object) in b.by_address.range(..=(address, usize::MAX)).rev().take(32) {
+                if let Some(r) = b.by_object.get(&object)
+                    && !r.shown
+                    && at <= address
+                    && address < at.saturating_add(r.len)
+                {
+                    max_rem = max_rem.max(at + r.len - address);
+                }
+            }
+        }
+        (max_rem != 0).then_some(max_rem)
+    }
+
     /// A root UAV has no descriptor bounds. It can reach the remainder of
     /// the window, including bytes after an arena allocation.
     #[inline]
     pub(super) fn root_uav(&self, address: u64) {
         if address != 0 {
-            let room = self.space.room(address);
-            self.space.mark_gpu_written(address, room.min(super::space::GRANULE * 16).max(super::space::GRANULE));
+            if !self.space.in_arena(address) {
+                let extent = self.extent_of(address).unwrap_or(super::space::GRANULE);
+                self.space.mark_gpu_written(address, extent);
+            }
             if self.has_shadows() {
-                self.invalidate(address, room);
+                self.invalidate(address, self.space.room(address));
             }
         }
     }
@@ -1272,16 +1294,22 @@ impl Buffers {
                     self.book(object).insert(object, Record { address: s.address, len: s.len, shown: false });
                     let known = piece.is_some_and(|end| s.address + s.len <= end);
                     if memory::in_pool(s.address) {
+                        self.space.mark_gpu_written(s.address, s.len);
                         self.counts.pooled.fetch_add(1, Relaxed);
-                    } else if known || timed(self.profile.as_ref().map(|p| &p.probe_ns), || readable(s.address, s.len, piece.is_some())) {
-                        // SAFETY: entirely in a permanent piece, or just probed. The caller keeps the bytes alive.
-                        let written = unsafe { self.put(s.address, s.address as usize, s.len) };
-                        if let Some(p) = &self.profile {
-                            p.initial.fetch_add(written, Relaxed);
-                            p.known.fetch_add(u64::from(known), Relaxed);
-                        }
                     } else {
-                        self.why("memory the processor cannot read");
+                        if s.coherent() {
+                            self.space.mark_gpu_written(s.address, s.len);
+                        }
+                        if known || timed(self.profile.as_ref().map(|p| &p.probe_ns), || readable(s.address, s.len, piece.is_some())) {
+                            // SAFETY: entirely in a permanent piece, or just probed. The caller keeps the bytes alive.
+                            let written = unsafe { self.put(s.address, s.address as usize, s.len) };
+                            if let Some(p) = &self.profile {
+                                p.initial.fetch_add(written, Relaxed);
+                                p.known.fetch_add(u64::from(known), Relaxed);
+                            }
+                        } else {
+                            self.why("memory the processor cannot read");
+                        }
                     }
                     if moved {
                         (self.moved)(s.address, s.len);
@@ -3065,6 +3093,53 @@ mod tests {
         assert_eq!(read(), expected);
         unsafe { buffers.unlocked(lock(cpu, obj, [3, 33], 2).as_ptr() as usize) };
         assert_eq!(read(), [2; 32]);
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn extent_of_and_root_uav_pin_large_tail_without_overpinning_neighbors() {
+        let Some(gpu) = checked_gpu() else { return };
+        let space = Arc::new(Space::new(&gpu.device).unwrap());
+        let buffers = Buffers::new(space.clone(), Box::new(|_| {}), Box::new(|_, _| {}));
+
+        // 1. Register a 2 MiB (> 1 MiB) non-shown buffer and a static neighbor right after it.
+        let large_base = 14u64 << 30;
+        let large_len = 2 * (1u64 << 20);
+        let neighbor_after_large = large_base + large_len;
+        space.hold(large_base, large_len).unwrap();
+        space.hold(neighbor_after_large, GRANULE).unwrap();
+        buffers.book(0xA001).insert(0xA001, Record { address: large_base, len: large_len, shown: false });
+        buffers.book(0xA002).insert(0xA002, Record { address: neighbor_after_large, len: GRANULE, shown: false });
+
+        assert_eq!(buffers.extent_of(large_base), Some(large_len));
+        assert_eq!(buffers.extent_of(large_base + 3 * GRANULE), Some(large_len - 3 * GRANULE));
+
+        buffers.root_uav(large_base);
+        // Every granule of the 2 MiB buffer — including its > 1 MiB tail — must be marked gpu_written.
+        assert!(space.is_gpu_written_for_test(large_base));
+        assert!(space.is_gpu_written_for_test(large_base + (1 << 20)));
+        assert!(space.is_gpu_written_for_test(large_base + large_len - GRANULE));
+        // Neighboring static granule right after the 2 MiB buffer must NOT be over-pinned.
+        assert!(!space.is_gpu_written_for_test(neighbor_after_large));
+
+        // 2. Register a small 64 KiB root-UAV buffer next to a static neighbor: must NOT over-pin the neighbor.
+        let small_base = large_base + (4 << 20);
+        let small_neighbor = small_base + GRANULE;
+        space.hold(small_base, GRANULE).unwrap();
+        space.hold(small_neighbor, GRANULE).unwrap();
+        buffers.book(0xB001).insert(0xB001, Record { address: small_base, len: GRANULE, shown: false });
+        buffers.book(0xB002).insert(0xB002, Record { address: small_neighbor, len: GRANULE, shown: false });
+        buffers.root_uav(small_base);
+        assert!(space.is_gpu_written_for_test(small_base));
+        assert!(!space.is_gpu_written_for_test(small_neighbor));
+
+        // 3. Pooled buffer created via Buffers::created() must be marked gpu_written.
+        let pool = memory::pool_range(1 << 20);
+        let pooled_obj = object(pool + 0x100, 4, 4, 0, 1);
+        // SAFETY: valid test object.
+        unsafe { buffers.created(pooled_obj.as_ptr() as usize) };
+        assert!(space.is_gpu_written_for_test(pool as u64 + 0x100));
+
         assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 }
