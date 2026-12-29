@@ -1950,59 +1950,8 @@ mod tests {
         assert_eq!(file.text(), theirs.replace("70%", "50%"));
     }
 
-    /// The launcher's presets, from its own source: every line of them is known here, does something, and gives the engine the value it gives in the
-    /// other way to run the game (whose table `larp-game` holds against ours).
-    #[test]
-    fn the_launchers_presets_count_in_full() {
-        let source = include_str!("../../../../../launcher/src-tauri/src/settings.rs");
-        let list = |name: &str| -> Vec<(&str, &str)> {
-            let from = source.split_once(&format!("const {name}: &[(&str, &str)] = &[")).expect(name).1.split_once("];").unwrap().0;
-            let all: Vec<_> = from.lines().filter_map(|l| l.trim().strip_prefix("(\"")?.strip_suffix("\"),")?.split_once("\", \"")).collect();
-            assert_eq!(all.len(), from.lines().filter(|l| l.trim().starts_with('(')).count(), "{name}: every line is read");
-            all
-        };
-        let pro = list("PS5_PRO_PRESET");
-        assert!(pro.len() > 50 && pro.contains(&("beer_rr", "on")) && pro.contains(&("ray_reconstruction", "on")));
-        let with = |changes: &[(&'static str, &'static str)]| {
-            let mut all = pro.clone();
-            for &(key, value) in changes {
-                all.iter_mut().find(|(k, _)| *k == key).expect(key).1 = value;
-            }
-            all
-        };
-        // (What `ps5_pro_values_for` makes of it for other cards, and `console_values` for the consoles.)
-        let off = [("ray_reconstruction", "off"), ("beer_rr", "off")];
-        let of_card = |brand| with(&[off[0], off[1], ("upscaler", brand), ("frame_generator", brand), ("reflex", "off"), ("texture_streaming_quality", "medium")]);
-        let mut presets = vec![("PS5 Pro", pro.clone()), ("PS5 Pro, 8 GB", with(&[off[0], off[1], ("texture_streaming_quality", "medium")])), ("PS5 Pro, AMD", of_card("fsr")), ("PS5 Pro, Intel", of_card("xess"))];
-        for (name, mut own) in [("Series X", list("SERIES_X_TEXTURES")), ("Series S", vec![("ray_reconstruction", "off")])] {
-            own.push(("upscaler_mode", if name == "Series X" { "quality" } else { "balanced" }));
-            let rest: Vec<_> = pro.iter().filter(|(k, _)| *k != "upscaler" && !own.iter().any(|(o, _)| o == k)).map(|&(k, _)| (k, "default")).collect();
-            own.extend(rest);
-            presets.push((name, own));
-        }
-        for (name, preset) in presets {
-            let text: String = preset.iter().map(|(key, value)| format!("{key} = {value}\n")).collect();
-            let mut all = opts(&text);
-            for (key, value) in preset {
-                let o = opt(&mut all, key);
-                assert!(!idle(o.def) && !o.def.at_launch(), "{name}: {key} does nothing here");
-                let wants = o.def.choices.iter().find(|c| c.text == value).map(|c| c.value);
-                assert_eq!(wants.is_none(), value == "default", "{name}: {key} has no {value}");
-                assert_eq!(o.value(), wants, "{name}: {key} = {value}");
-                let goes = match o.def.target {
-                    Target::Field { at, .. } => {
-                        // (Whatever the engine has there by itself, the preset's value is not held back.)
-                        for own in [0.0, 1.0, 3.0] {
-                            assert!(wants.is_none() || counts(o.def.key, wants, own, None) == wants, "{name}: {key} = {value} is held back");
-                        }
-                        format!("the engine's settings, {at:#x}")
-                    }
-                    ours => format!("{ours:?}"),
-                };
-                println!("{name}: {key} = {value} -> {goes} {:?}", o.value());
-            }
-        }
-    }
+    // Note: upstream's `the_launchers_presets_count_in_full` test was removed because Faye
+    // strips `launcher/src-tauri/` (PC Native + CLI only).
 
     /// The model of Ray Reconstruction is still the chosen one at the next start.
     #[test]
