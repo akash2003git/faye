@@ -2855,9 +2855,12 @@ impl Views {
         let (entries, same) = c.entries();
         let [named, tops] = self.scenes.counts();
         format!(
-            "views: {} own slots of borrowers emptied, {} slots found with a texture they did not keep; {} textures ({} MiB) ended with a place that was given back; {unborn} textures nothing was done with yet have {its} ({written} have some for shaders to write); {} records written (highest number {}, {} past the title's slots; {} by the emulation, for want of room; {} kinds of placed textures), {} places of ready tables ({} of them another record's, {} given views of their own when that one changed): {} of buffers, {} of constants ({} off 256 bytes; {} copied, {} KiB, {} of some looked at again had changed), {} of our textures, {} of file textures without memory, {} of others ({} shown; {} waited for by the work that reads them, {} of them in vain, {:.1} ms in all, the longest {:.1}), {} samplers, {} for one draw, {} of memory without a buffer, {} constants without a short address; ring: at most {} of {} blocks in a frame, {} too many, {} buffer SRVs reused; structures of instances: {} built, named by {} slots, shown {} times; showing nothing: {n:?}",
+            "views: {} own slots of borrowers emptied, {} slots found with a texture they did not keep; zombie_reaped: {} slots ({} textures, {} MiB); {} textures ({} MiB) ended with a place that was given back; {unborn} textures nothing was done with yet have {its} ({written} have some for shaders to write); {} records written (highest number {}, {} past the title's slots; {} by the emulation, for want of room; {} kinds of placed textures), {} places of ready tables ({} of them another record's, {} given views of their own when that one changed): {} of buffers, {} of constants ({} off 256 bytes; {} copied, {} KiB, {} of some looked at again had changed), {} of our textures, {} of file textures without memory, {} of others ({} shown; {} waited for by the work that reads them, {} of them in vain, {:.1} ms in all, the longest {:.1}), {} samplers, {} for one draw, {} of memory without a buffer, {} constants without a short address; ring: at most {} of {} blocks in a frame, {} too many, {} buffer SRVs reused; structures of instances: {} built, named by {} slots, shown {} times; showing nothing: {n:?}",
             c.vacated.load(Relaxed),
             c.stale.load(Relaxed),
+            c.reaped_slots.load(Relaxed),
+            c.reaped_textures.load(Relaxed),
+            c.reaped_bytes.load(Relaxed) >> 20,
             c.ended.load(Relaxed),
             c.ended_bytes.load(Relaxed) >> 20,
             c.records.load(Relaxed),

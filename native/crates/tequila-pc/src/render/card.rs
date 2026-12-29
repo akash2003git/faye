@@ -541,8 +541,12 @@ fn vram_reserve_tick() {
     st.last_check = Some(Instant::now());
 
     if !st.logged_init {
-        st.logged_init = true;
         let dedicated = physical_vram_bytes();
+        // Card not initialized yet: wait for next 1 s tick instead of permanently stopping.
+        if dedicated == 0 {
+            return;
+        }
+        st.logged_init = true;
         let enabled = vram_reserve_enabled(vram_reserve_on(), dedicated);
         tracing::info!(
             enabled,

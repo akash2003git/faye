@@ -430,6 +430,8 @@ pub(crate) struct Tex {
     repromote_count: AtomicU8,
     /// Frame number when `Textures::retire()` retired this texture (`0` while live).
     retired_at: AtomicU64,
+    /// Console virtual address recorded by `made_at()` (preserved even if a newer RT overwrites `targets[va]`).
+    console_va: AtomicU64,
 }
 
 // SAFETY: D3D12 resources are free-threaded.
@@ -1188,6 +1190,8 @@ pub(crate) struct Textures {
     live: RwLock<Live>,
     /// Objects of textures the card writes, by the address of their memory: the last that was made there.
     targets: RwLock<Map<u64, usize>>,
+    /// Reverse lookup `object -> console_va` captured in `made_at()` before `of()` may have created the `Tex`.
+    object_va: RwLock<Map<usize, u64>>,
     /// Objects of textures that are only copied into, by the address of their memory or their handle.
     copied: RwLock<Map<u64, usize>>,
     next: AtomicU32,
@@ -1321,6 +1325,7 @@ impl Textures {
             trackers: None,
             live: RwLock::new(Live { by_object: Map::default(), index: on("LARP_PC_TEXTURES_INDEX").then(Index::default) }),
             targets: RwLock::default(),
+            object_va: RwLock::default(),
             copied: RwLock::default(),
             next: AtomicU32::new(1),
             wrote: Mutex::default(),
@@ -1523,6 +1528,7 @@ impl Textures {
             residency_low: AtomicBool::new(false),
             repromote_count: AtomicU8::new(0),
             retired_at: AtomicU64::new(0),
+            console_va: AtomicU64::new(0),
         };
         self.name(&tex, std::iter::once(&tex.resource));
         if let Some(twins) = tex.twins() {
@@ -1876,6 +1882,10 @@ impl Textures {
     pub(crate) fn made_at(&self, address: u64, object: usize) {
         if address != 0 {
             self.targets.write().unwrap_or_else(|e| e.into_inner()).insert(address, object);
+            self.object_va.write().unwrap_or_else(|e| e.into_inner()).insert(object, address);
+            if let Some(t) = self.live.read().unwrap_or_else(|e| e.into_inner()).by_object.get(&object) {
+                t.console_va.store(address, Relaxed);
+            }
         }
     }
     /// The last one it made there, for a view that names it by the address.
@@ -2236,20 +2246,16 @@ impl Textures {
     /// `2x` repromote hysteresis state as `demote_cold_rtds` so they never double-demote or ping-pong.
     fn demote_stale_boot_rtds(&self, now: u64) -> usize {
         let snapshot: Vec<(Arc<Tex>, StaleEntry)> = {
-            let addrs: Map<usize, u64> = self
-                .targets
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .map(|(&at, &obj)| (obj, at))
-                .collect();
+            let obj_vas = self.object_va.read().unwrap_or_else(|e| e.into_inner());
             let live = self.live.read().unwrap_or_else(|e| e.into_inner());
             live.by_object
                 .iter()
                 .filter(|(_, t)| t.flags & (TARGET | DEPTH) != 0 && t.own_bytes >= COLD_RTDS_MIN_BYTES)
                 .map(|(&obj, t)| {
+                    let va = t.console_va.load(Relaxed);
+                    let at = if va != 0 { va } else { obj_vas.get(&obj).copied().unwrap_or(0) };
                     let entry = StaleEntry {
-                        at: addrs.get(&obj).copied().unwrap_or(0),
+                        at,
                         bytes: t.own_bytes,
                         size: [t.title.width, u64::from(t.title.height)],
                         last: t.used.load(Relaxed),
@@ -2529,7 +2535,7 @@ impl Textures {
              may read, for which {} copies carried {} MiB ({} put off by a frame, {} with {} MiB left out as nobody has the address; in each of the last {} frames {:.1} with {:.2} MiB, and {:.1} \
              with {:.2} MiB left out); live flags (overlap): {targets} targets, {depth} depth, {unordered} UAV; {twins} extra planes, {in_place} in place; {} MiB retired, {} allocation queries reused{ahead}; \
              twins: {have} of {may} depth ones shaders may write have theirs, twins_mib {} ({} made again, {} refused; {} evicted with {} MiB, {} MiB of them on their way); \
-             {} given up are held yet with {} MiB, {} places emptied of such",
+             {} given up are held yet with {} MiB, {} places emptied of such; rtds_residency: {} demoted ({} boot_orphan), {} promoted",
             bytes >> 20,
             c.rested.load(Relaxed),
             c.rested_bytes.load(Relaxed) >> 20,
@@ -2561,7 +2567,10 @@ impl Textures {
             leaving >> 20,
             held.len(),
             held_bytes >> 20,
-            c.outlived.load(Relaxed)
+            c.outlived.load(Relaxed),
+            c.demoted_rtds.load(Relaxed),
+            c.stale_boot_rtds.load(Relaxed),
+            c.promoted_rtds.load(Relaxed)
         )
     }
 }
