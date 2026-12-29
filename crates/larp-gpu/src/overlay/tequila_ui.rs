@@ -466,13 +466,13 @@ fn classify_row_control(val_text: &str, val_tone: Tone, when_text: &str) -> RowC
     if val_text.eq_ignore_ascii_case("on") {
         return RowControl::Toggle {
             on: true,
-            is_default: false,
+            is_default: val_tone == Tone::Dim,
         };
     }
     if val_text.eq_ignore_ascii_case("off") {
         return RowControl::Toggle {
             on: false,
-            is_default: false,
+            is_default: val_tone == Tone::Dim,
         };
     }
     if val_text.eq_ignore_ascii_case("default (on)")
@@ -3568,7 +3568,19 @@ mod tests {
                 }
             );
         }
-        // Unmodified Faye / Series S defaults must never be marked modified, and Series S toggles classify as default toggles.
+        // Unmodified Faye / Series S defaults must never be marked modified, and Series S / Tone::Dim toggles classify as default toggles.
+        assert_eq!(
+            classify_row_control("Off", Tone::Dim, "now"),
+            RowControl::Toggle { on: false, is_default: true }
+        );
+        assert_eq!(
+            classify_row_control("On", Tone::Dim, "now"),
+            RowControl::Toggle { on: true, is_default: true }
+        );
+        assert_eq!(
+            classify_row_control("Off", Tone::Value, "now"),
+            RowControl::Toggle { on: false, is_default: false }
+        );
         assert_eq!(
             classify_row_control("Series S (on)", Tone::Dim, "now"),
             RowControl::Toggle { on: true, is_default: true }

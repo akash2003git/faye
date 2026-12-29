@@ -920,7 +920,7 @@ function Start-RuntimeDownload([object[]]$Entries) {
         } else {
             "Error: $($errors -join ' | ')"
         }
-        $UiWindow.Dispatcher.Invoke([Action[bool, string]]$OnDone, ($errors.Count -eq 0), $summary)
+        $null = $UiWindow.Dispatcher.BeginInvoke([Action[bool, string]]$OnDone, ($errors.Count -eq 0), $summary)
     }
 
     $onProgress = [Action[string]]{
@@ -930,6 +930,18 @@ function Start-RuntimeDownload([object[]]$Entries) {
     }
     $onDone = [Action[bool, string]]{
         param($ok, $summary)
+        if ($script:ActiveDownloadPs) {
+            try {
+                if ($script:ActiveDownloadHandle) {
+                    $null = $script:ActiveDownloadPs.EndInvoke($script:ActiveDownloadHandle)
+                }
+            } catch {
+            } finally {
+                $script:ActiveDownloadPs.Dispose()
+                $script:ActiveDownloadPs = $null
+                $script:ActiveDownloadHandle = $null
+            }
+        }
         $script:DownloadActive = $false
         $TxtRuntimeProgress.Text = $summary
         $TxtRuntimeProgress.Foreground = if ($ok) { $brushOk } else { $brushFail }
@@ -944,7 +956,8 @@ function Start-RuntimeDownload([object[]]$Entries) {
     [void]$ps.AddArgument($window)
     [void]$ps.AddArgument($onProgress)
     [void]$ps.AddArgument($onDone)
-    $null = $ps.BeginInvoke()
+    $script:ActiveDownloadPs = $ps
+    $script:ActiveDownloadHandle = $ps.BeginInvoke()
 }
 
 function Refresh-RuntimesTab {
