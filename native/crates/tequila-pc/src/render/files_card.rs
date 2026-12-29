@@ -37,6 +37,51 @@ use crate::d3d::err;
 const STEP: [u64; 2] = [4 << 10, 64 << 10];
 /// Bytes of a heap for either. (A larger texture gets one of its own size.)
 const HEAP: [u64; 2] = [4 << 20, 32 << 20];
+/// Prosecco-Gated Wave D2.7.4: over-budget large-texture heap granularity (`16 MiB` vs `32 MiB`) when `used > DXGI budget`,
+/// halving synchronous WDDM contiguous `CreateHeap` latency and worst-case internal slack during heavy-city surges.
+const HEAP_BIG_OVER: u64 = 16 << 20;
+
+/// Adaptive pacing & over-budget heap sizing (`LARP_PC_ADAPTIVE_PACE=0` disables).
+pub(super) fn adaptive_pace_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("LARP_PC_ADAPTIVE_PACE"))
+}
+
+/// Async COM heap/chunk drop via `Reaper` (`LARP_PC_FILES_ASYNC_DROP=0` disables).
+fn files_async_drop_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("LARP_PC_FILES_ASYNC_DROP"))
+}
+
+/// Optional Darner-style large-texture heap granularity override (`FAYE_TEXTURE_HEAP_MB=8|16|32`).
+fn parse_texture_heap_mb(val: Option<&str>) -> Option<u64> {
+    match val.map(str::trim) {
+        Some("8") => Some(8 << 20),
+        Some("16") => Some(16 << 20),
+        Some("32") => Some(32 << 20),
+        _ => None,
+    }
+}
+
+fn texture_heap_override_bytes() -> Option<u64> {
+    static OVERRIDE: OnceLock<Option<u64>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| parse_texture_heap_mb(std::env::var("FAYE_TEXTURE_HEAP_MB").ok().as_deref()))
+}
+
+#[inline]
+fn heap_cap_for(kind: usize, over_budget: bool, adaptive: bool, override_bytes: Option<u64>) -> u64 {
+    if kind == 1 {
+        if let Some(bytes) = override_bytes {
+            bytes
+        } else if over_budget && adaptive {
+            HEAP_BIG_OVER
+        } else {
+            HEAP[kind]
+        }
+    } else {
+        HEAP[kind]
+    }
+}
 /// A heap with nothing in it stays so long.
 const KEPT: Duration = Duration::from_secs(5);
 const KEPT_PLENTY: Duration = Duration::from_secs(20);
@@ -673,6 +718,14 @@ pub(super) fn empties() {
     }
 }
 
+/// Non-blocking selective empty-heap trim invoked by `card::SpillGuard` on over-physical VRAM surges.
+pub(super) fn trim_empties(min_age: Duration, keep_spare_per_kind: usize) -> (u32, u64) {
+    THE_FILES
+        .get()
+        .and_then(Weak::upgrade)
+        .map_or((0, 0), |card| card.trim_empties(min_age, keep_spare_per_kind))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Move {
     Fragment,
@@ -751,7 +804,7 @@ impl Card {
             let asked = device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, (&raw mut o).cast(), size_of_val(&o) as u32);
             let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).and_then(|f| f.EnumAdapterByLuid(device.GetAdapterLuid())).ok();
             let card = Arc::new(Card {
-                reaper: Reaper::shared(),
+                reaper: if files_async_drop_on() { Reaper::shared() } else { None },
                 options,
                 queue,
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err("the files' fence"))?,
@@ -798,7 +851,8 @@ impl Card {
     /// A stretch of a heap of this kind for a texture, and the heap.
     fn take(&self, kind: usize, bytes: u64, of: &Weak<Tex>, only_free: bool, since: Option<Instant>) -> Result<Option<(ID3D12Heap, Place)>, String> {
         let bytes = bytes.max(1).next_multiple_of(STEP[kind]);
-        let size = HEAP[kind].max(bytes);
+        let cap = heap_cap_for(kind, card::over_budget_bytes() > 0, adaptive_pace_on(), texture_heap_override_bytes());
+        let size = cap.max(bytes);
         let mut growing = None;
         let (mut held, full) = loop {
             let mut heaps = lock(&self.heaps);
@@ -867,6 +921,13 @@ impl Card {
             }
         };
         let heap = heap.ok_or("no heap for textures")?;
+        if !beside
+            && let Ok(base) = self.device.cast::<ID3D12Device>()
+        {
+            // Prosecco-Gated 5-tier WDDM residency: streamed world texture heaps are explicitly LOW priority
+            // so transient >5.22 GiB spikes spill cold world textures before touching HIGH RT/DS or MAXIMUM BVH.
+            card::low_priority(&base, &heap);
+        }
         let mut stretches = Stretches::of(size);
         let at = stretches.take(bytes).ok_or("a heap too short")?;
         let of = BTreeMap::from([(at, of.clone())]);
@@ -898,6 +959,39 @@ impl Card {
         drop(heaps);
         // Allocation recovery must actually free memory before card::again retries.
         drop(gone);
+    }
+
+    fn trim_empties(&self, min_age: Duration, keep_spare_per_kind: usize) -> (u32, u64) {
+        let Ok(mut heaps) = self.heaps.try_lock() else { return (0, 0) };
+        let mut gone = Vec::new();
+        let mut freed_bytes = 0u64;
+        for kind_heaps in heaps.all.iter_mut() {
+            let mut kept = 0usize;
+            for slot in kind_heaps.iter_mut() {
+                if let Some(inner) = slot.as_ref()
+                    && let Some(since) = inner.empty
+                {
+                    if inner.closing.is_none() && (since.elapsed() < min_age || kept < keep_spare_per_kind) {
+                        kept += 1;
+                        continue;
+                    }
+                    if let Some(h) = slot.take() {
+                        freed_bytes += h.bytes;
+                        gone.push(h);
+                    }
+                }
+            }
+        }
+        let freed_count = gone.len() as u32;
+        drop(heaps);
+        if !gone.is_empty() {
+            if let Some(reaper) = &self.reaper {
+                let _ = reaper.offer(gone, freed_bytes);
+            } else {
+                drop(gone);
+            }
+        }
+        (freed_count, freed_bytes)
     }
 
     fn give(&self, p: Place) {
@@ -1915,6 +2009,8 @@ impl Worker {
             // It needs the earlier fence and the normal publication callback, but no list of its own.
             Ok(None)
         } else {
+            // Recycle retired texture graves into existing heaps BEFORE fill() allocates new heaps.
+            Self::collect(card);
             self.record(card, |list, pace| {
                 copied = fill(card, list, &jobs, &mut held);
                 let first = jobs.len();
@@ -2001,7 +2097,7 @@ impl Worker {
         for (t, kind) in some {
             let Some(old) = t.there() else { continue };
             let p = old.place;
-            let only_free = kind == Move::OnlyFree;
+            let only_free = kind == Move::OnlyFree || (kind == Move::Fragment && adaptive_pace_on());
             // A previous miss may have reopened the source. An old view may also refer to a texture that has moved on.
             if (only_free || (kind == Move::Fragment && super::dlss_inputs::vram_trim()))
                 && !lock(&card.heaps).all[p.kind][p.heap].as_ref().is_some_and(|h| h.closing.is_some()) {
@@ -3527,6 +3623,56 @@ mod tests {
         assert!(fetch_back_step(moving, 0, outside, tight_used, room, true).is_some_and(|(s, left)| matches!(s, Back::No) && left == outside));
         assert!(fetch_back_step(moving, 0, outside, room - HEAP[1] + 1, room, false).is_some_and(|(s, left)| matches!(s, Back::No) && left == outside));
         assert!(fetch_back_step(moving, 0, outside, room - (2 << 30), room, true).is_none());
+    }
+
+    #[test]
+    fn over_budget_heap_cap_and_trim_empties_respect_spares_and_override() {
+        const MIB: u64 = 1 << 20;
+        // Default: 32 MiB below budget, 16 MiB over budget when adaptive pace is on, 32 MiB when disabled.
+        assert_eq!(heap_cap_for(1, false, true, None), 32 * MIB);
+        assert_eq!(heap_cap_for(1, true, true, None), 16 * MIB);
+        assert_eq!(heap_cap_for(1, true, false, None), 32 * MIB);
+        assert_eq!(heap_cap_for(0, true, true, None), 4 * MIB);
+        // FAYE_TEXTURE_HEAP_MB=8|16|32 override.
+        assert_eq!(parse_texture_heap_mb(Some("8")), Some(8 * MIB));
+        assert_eq!(parse_texture_heap_mb(Some("16")), Some(16 * MIB));
+        assert_eq!(parse_texture_heap_mb(Some("32")), Some(32 * MIB));
+        assert_eq!(parse_texture_heap_mb(Some("64")), None);
+        assert_eq!(heap_cap_for(1, false, true, Some(8 * MIB)), 8 * MIB);
+
+        let Some(gpu) = Gpu::get() else { return };
+        let card = Card::new(&gpu.device).unwrap();
+        let make_tex = |w| {
+            let key = described(3, w, w, 1, 1, 28);
+            Tex::new(&card, &key, &tiles::layout(&key).unwrap(), 0)
+        };
+        let t1 = make_tex(2048); // 16 MiB -> kind 1
+        let t2 = make_tex(2048);
+        let t3 = make_tex(2048);
+        assert!(t1.there().is_some() && t2.there().is_some() && t3.there().is_some());
+        drop((t1, t2, t3));
+        Worker::collect(&card);
+        // Age all empty heaps artificially so min_age checks are deterministic.
+        {
+            let mut heaps = lock(&card.heaps);
+            for h in heaps.all[1].iter_mut().flatten() {
+                h.empty = Some(Instant::now() - Duration::from_millis(300));
+            }
+        }
+        // Too young for 500 ms -> trims nothing.
+        assert_eq!(card.trim_empties(Duration::from_millis(500), 0), (0, 0));
+        // 200 ms with keep_spare=1 leaves 1 warm spare behind.
+        let (freed1, bytes1) = card.trim_empties(Duration::from_millis(200), 1);
+        assert!(freed1 >= 1 && bytes1 >= 16 * MIB);
+        assert_eq!(card.trim_empties(Duration::from_millis(200), 1), (0, 0));
+        // 200 ms with keep_spare=0 frees the final spare.
+        let (freed2, bytes2) = card.trim_empties(Duration::from_millis(200), 0);
+        assert_eq!(freed2, 1);
+        assert!(bytes2 >= 16 * MIB);
+        if let Some(reaper) = &card.reaper {
+            reaper.flush();
+        }
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 }
 

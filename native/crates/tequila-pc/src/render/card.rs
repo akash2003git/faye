@@ -375,9 +375,11 @@ pub(super) fn invalidate_look_cache() {
     LOOK_CACHE.invalidate();
 }
 
-/// Dispatches SpillGuard trims across VRAM pools (wired incrementally across Phase 1 commits).
-fn run_spill_trim(_plan: TrimPlan) -> (u32, u64, u64, u64, bool) {
-    (0, 0, 0, 0, _plan.multi_pool)
+/// Dispatches SpillGuard trims across VRAM pools (files_card + multi-pool space empties).
+fn run_spill_trim(plan: TrimPlan) -> (u32, u64, u64, u64, bool) {
+    let (files_heaps, files_bytes) = super::files_card::trim_empties(plan.min_age, plan.keep_spare_per_kind);
+    let used_multi_pool = plan.multi_pool || files_bytes == 0;
+    (files_heaps, files_bytes, files_bytes, 0, used_multi_pool)
 }
 
 /// A frame ended: whether the card's memory is short is looked at anew.
