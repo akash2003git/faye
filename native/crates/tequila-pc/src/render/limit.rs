@@ -230,20 +230,55 @@ pub(super) fn ordinary() -> D3D12_HEAP_PROPERTIES {
     }
 }
 
-/// How much of the PC's memory is left, and of what Windows can promise of it: the less of both.
-pub(crate) fn ordinary_left() -> Option<u64> {
+/// How much of the PC's physical RAM and commit/pagefile headroom are free.
+fn memory_status() -> Option<(u64, u64)> {
     // SAFETY: a plain question with a structure that says how large it is.
     let said = unsafe {
         let mut all: MEMORYSTATUSEX = std::mem::zeroed();
         all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
         (GlobalMemoryStatusEx(&mut all) != 0).then_some(all)
     };
-    said.map(|all| all.ullAvailPhys.min(all.ullAvailPageFile))
+    said.map(|all| (all.ullAvailPhys, all.ullAvailPageFile))
+}
+
+/// How much of the PC's memory is left, and of what Windows can promise of it: the less of both.
+pub(crate) fn ordinary_left() -> Option<u64> {
+    memory_status().map(|(phys, pagefile)| phys.min(pagefile))
+}
+
+/// Minimum free physical RAM floor for L0 tile spills when commit/pagefile headroom is ample (`>= 4 GiB`).
+/// On 16 GB RAM hosts with a large Windows pagefile, Standby keeps `ullAvailPhys` around 1.2–1.9 GiB;
+/// requiring `2 GiB` physical RAM caused 100% spill refusal (`2,262` fallbacks in Live Session #1).
+/// `FAYE_SPILL_RAM_FLOOR_MB` overrides this floor (`0` or `2048` reverts to stock `2 GiB`).
+const SPILL_RAM_FLOOR_DEFAULT: u64 = 512 << 20;
+const SPILL_PAGEFILE_AMPLE: u64 = 4 << 30;
+
+fn parse_spill_ram_floor_mb(val: Option<&str>) -> Option<u64> {
+    val?.trim().parse::<u64>().ok()
+}
+
+fn spill_ram_floor_override() -> Option<u64> {
+    static OVERRIDE: OnceLock<Option<u64>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| parse_spill_ram_floor_mb(std::env::var("FAYE_SPILL_RAM_FLOOR_MB").ok().as_deref()))
+}
+
+fn spill_ram_floor_bytes(avail_pagefile: u64, override_mb: Option<u64>) -> u64 {
+    match override_mb {
+        Some(0) => OTHERS,
+        Some(mb) => mb << 20,
+        None if avail_pagefile >= SPILL_PAGEFILE_AMPLE => SPILL_RAM_FLOOR_DEFAULT,
+        None => OTHERS,
+    }
+}
+
+fn ordinary_has_for(avail_phys: u64, avail_pagefile: u64, bytes: u64, override_mb: Option<u64>) -> bool {
+    let phys_floor = spill_ram_floor_bytes(avail_pagefile, override_mb);
+    avail_pagefile >= bytes.saturating_add(OTHERS) && avail_phys >= bytes.saturating_add(phys_floor)
 }
 
 /// Whether the PC has so many bytes of its memory for the card, with enough left for everybody else.
 pub(super) fn ordinary_has(bytes: u64) -> bool {
-    ordinary_left().is_some_and(|left| left >= bytes + OTHERS)
+    memory_status().is_some_and(|(phys, pagefile)| ordinary_has_for(phys, pagefile, bytes, spill_ram_floor_override()))
 }
 
 /// A mapped system heap consumes both Windows commit and the adapter's non-local budget.
@@ -267,6 +302,25 @@ mod tests {
         assert!(!fits_beside([FREE + 2 * HEAP, HEAP + 1], HEAP));
         assert!(!fits_beside([0, 0], HEAP));
         assert!(!fits_beside([HEAP, 2 * HEAP], HEAP));
+    }
+
+    #[test]
+    fn spill_ram_floor_unblocks_16gb_standby_while_protecting_commit() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        let tile = 1 * MIB;
+        // 16 GB RAM host with 1.5 GiB avail phys and 40 GiB avail pagefile: default 512 MiB floor ALLOWS spill!
+        assert!(ordinary_has_for(1536 * MIB, 40 * GIB, tile, None));
+        // Below 512 MiB avail phys: still refuses to protect OS stability.
+        assert!(!ordinary_has_for(500 * MIB, 40 * GIB, tile, None));
+        // Low commit (< 2 GiB avail pagefile): always refuses regardless of avail phys.
+        assert!(!ordinary_has_for(4 * GIB, 1536 * MIB, tile, None));
+        // Tight pagefile (< 4 GiB): falls back to 2 GiB physical floor.
+        assert!(!ordinary_has_for(1536 * MIB, 3 * GIB, tile, None));
+        // Kill-switch FAYE_SPILL_RAM_FLOOR_MB=0 or 2048 reverts to stock 2 GiB floor.
+        assert!(!ordinary_has_for(1536 * MIB, 40 * GIB, tile, Some(0)));
+        assert!(!ordinary_has_for(1536 * MIB, 40 * GIB, tile, Some(2048)));
+        assert!(ordinary_has_for(2100 * MIB, 40 * GIB, tile, Some(0)));
     }
 
     #[test]
