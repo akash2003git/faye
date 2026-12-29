@@ -1,0 +1,226 @@
+<#
+.SYNOPSIS
+Faye CLI runner for GTA VI PC Native (i7-11800H + RTX 3060 Laptop 6 GB, 1080p SDR, 30 FPS Series S parity).
+.DESCRIPTION
+Applies the verified RTX 3060 6 GB + i7-11800H environment defaults and dispatches `play`, `precompile`,
+`pack`, `logs`, or `config` to the built `tequila.exe` CLI.
+.PARAMETER Command
+Subcommand to run: `play`, `precompile`, `pack`, `logs`, or `config`.
+.PARAMETER Profile
+Visual/upscaling profile: `series-s` (default: DLSS Quality 720p->1080p) or `balanced` (DLSS Balanced).
+.PARAMETER Denoiser
+RT denoiser mode: `vanilla` (default), `reblur` (Phase 3 BEER + REBLUR), or `rr` (DLSS Ray Reconstruction).
+.PARAMETER GameDir
+Path to the Xbox 1.0.2.1 game installation. Defaults to `LARP_GAME_DIR`, else
+`C:\Users\Akash Tayade\Games\GTA6\GTA6.Xbox.v1.0.2.1-CYBERLEEK`.
+.PARAMETER TargetDir
+Cargo output directory containing `tequila.exe`. Defaults to `CARGO_TARGET_DIR`, else `<repo>\target`.
+.PARAMETER Jobs
+Worker thread count for `precompile` / `pack` (0 = tool default).
+.PARAMETER Tail
+Number of lines to display for `logs` (default 120).
+.PARAMETER Follow
+Continuously follow the active log file in `logs` mode.
+.PARAMETER DryRun
+Print the resolved environment and command without executing `tequila.exe`.
+.EXAMPLE
+.\scripts\faye.ps1 config
+.EXAMPLE
+.\scripts\faye.ps1 precompile
+.EXAMPLE
+.\scripts\faye.ps1 play -Profile series-s -Denoiser vanilla
+.EXAMPLE
+.\scripts\faye.ps1 logs -Tail 200 -Follow
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Position = 0)]
+    [ValidateSet('play', 'precompile', 'pack', 'logs', 'config')]
+    [string]$Command = 'config',
+
+    [ValidateSet('series-s', 'balanced')]
+    [string]$Profile = 'series-s',
+
+    [ValidateSet('vanilla', 'reblur', 'rr')]
+    [string]$Denoiser = 'vanilla',
+
+    [string]$GameDir = $env:LARP_GAME_DIR,
+    [string]$TargetDir = $env:CARGO_TARGET_DIR,
+    [int]$Jobs = 0,
+    [int]$Tail = 120,
+    [switch]$Follow,
+    [switch]$DryRun,
+    [switch]$Help,
+
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ExtraArgs
+)
+
+$ErrorActionPreference = 'Stop'
+if ($Help) {
+    Get-Help $PSCommandPath -Detailed
+    return
+}
+
+$RepoRoot = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
+$TargetTriple = 'x86_64-pc-windows-msvc'
+$DefaultGameDir = 'C:\Users\Akash Tayade\Games\GTA6\GTA6.Xbox.v1.0.2.1-CYBERLEEK'
+
+if (-not $GameDir) { $GameDir = $DefaultGameDir }
+if (-not $TargetDir) { $TargetDir = Join-Path $RepoRoot 'target' }
+$TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
+
+function Resolve-CliExe {
+    $candidates = @(
+        (Join-Path $RepoRoot 'dist\faye\tequila.exe'),
+        (Join-Path $TargetDir "$TargetTriple\release\tequila.exe"),
+        (Join-Path $TargetDir 'release\tequila.exe')
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
+# Build the RTX 3060 6 GB + i7-11800H baseline environment (SPEC.md Visual Parity Contract).
+$upscalerScale = if ($Profile -eq 'balanced') { 'balanced' } else { 'quality' }
+
+$fayeEnv = [ordered]@{
+    LARP_ENGINE              = 'native'
+    LARP_GAME_DIR            = $GameDir
+    LARP_RESOLUTION          = '1920x1080'
+    LARP_HDR                 = 'off'
+    LARP_FRAME_RATE          = '30'
+    LARP_UPSCALER            = 'dlss'
+    LARP_UPSCALER_SCALE      = $upscalerScale
+    LARP_DLSS_PRESET         = 'k'
+    LARP_DLSS_INT8           = '0'
+    LARP_FSR4_INT8           = 'off'
+    LARP_FRAME_GENERATION    = 'off'
+    LARP_MIP_BIAS            = 'stable'
+    LARP_TEXTURE_DETAIL      = 'full'
+    # Explicitly off until Phase 1 SpillGuard + 5-tier WDDM residency lands.
+    LARP_PC_VRAM_6GB_OPT     = '0'
+    LARP_PC_STATIC_ANISO     = '1'
+    LARP_CSM_NO_HALFRES      = '1'
+    LARP_RT_STEADY_OBJECTS   = '1'
+    LARP_SHADER_CACHE_MAX_MB = '2048'
+}
+
+switch ($Denoiser) {
+    'vanilla' {
+        $fayeEnv['LARP_RR'] = 'off'
+        $fayeEnv['LARP_RR_RAW_TITLE'] = '0'
+    }
+    'reblur' {
+        $fayeEnv['LARP_RR'] = 'off'
+        $fayeEnv['LARP_RR_RAW_TITLE'] = '0'
+        Write-Warning 'Phase 3 pending: BEER + REBLUR (NRD v4.18.0) is not yet integrated; running with vanilla denoiser.'
+    }
+    'rr' {
+        $fayeEnv['LARP_RR'] = 'on'
+    }
+}
+
+function Invoke-WithFayeEnv([string]$ExePath, [string[]]$CliArgs) {
+    if ($DryRun) {
+        Write-Host "[DryRun] $ExePath $($CliArgs -join ' ')" -ForegroundColor Yellow
+        return
+    }
+    $saved = @{}
+    foreach ($k in $fayeEnv.Keys) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+        [Environment]::SetEnvironmentVariable($k, $fayeEnv[$k], 'Process')
+    }
+    try {
+        & $ExePath @CliArgs
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    } finally {
+        foreach ($k in $saved.Keys) {
+            if ($null -eq $saved[$k]) {
+                Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process')
+            }
+        }
+    }
+}
+
+Write-Host "=== FAYE v0.1.0 | $Command | profile=$Profile | denoiser=$Denoiser ===" -ForegroundColor Magenta
+
+switch ($Command) {
+    'config' {
+        $cliExe = Resolve-CliExe
+        Write-Host "  Hardware:  i7-11800H (8C/16T) | RTX 3060 Laptop 6 GB (ReBAR ON) | 16 GB RAM | 1080p SDR" -ForegroundColor Yellow
+        Write-Host "  GameDir:   $GameDir ($(if (Test-Path -LiteralPath $GameDir) { 'OK' } else { 'MISSING' }))"
+        Write-Host "  CLI Bin:   $(if ($cliExe) { $cliExe } else { 'NOT BUILT (run .\scripts\build-faye.ps1)' })"
+        Write-Host "`n  Active Environment Defaults:" -ForegroundColor Cyan
+        foreach ($k in $fayeEnv.Keys) {
+            Write-Host ("    {0,-26} = {1}" -f $k, $fayeEnv[$k])
+        }
+        if ($cliExe -and -not $DryRun) {
+            Write-Host "`n  Runtime Config Check:" -ForegroundColor Cyan
+            Invoke-WithFayeEnv $cliExe @('config')
+        }
+    }
+
+    'play' {
+        $cliExe = Resolve-CliExe
+        if (-not $cliExe) { throw "tequila.exe not found. Run '.\scripts\build-faye.ps1' first." }
+        $gameExe = Join-Path $GameDir 'game_scarlett_master.exe'
+        if (-not $DryRun -and -not (Test-Path -LiteralPath $gameExe -PathType Leaf)) {
+            throw "Game executable not found at '$gameExe'. Pass -GameDir or set LARP_GAME_DIR."
+        }
+        $cliArgs = @('run', $gameExe, '--execute', '--console', 'series-s')
+        if ($ExtraArgs) { $cliArgs += $ExtraArgs }
+        Invoke-WithFayeEnv $cliExe $cliArgs
+    }
+
+    'precompile' {
+        $cliExe = Resolve-CliExe
+        if (-not $cliExe) { throw "tequila.exe not found. Run '.\scripts\build-faye.ps1' first." }
+        $cliArgs = @('prepare-shaders', '--native', $GameDir)
+        if ($Jobs -gt 0) { $cliArgs += @('--jobs', $Jobs.ToString()) }
+        if ($ExtraArgs) { $cliArgs += $ExtraArgs }
+        Invoke-WithFayeEnv $cliExe $cliArgs
+    }
+
+    'pack' {
+        $cliExe = Resolve-CliExe
+        if (-not $cliExe) { throw "tequila.exe not found. Run '.\scripts\build-faye.ps1' first." }
+        Write-Host "  Building/updating native render.pack and shader cache for $GameDir..." -ForegroundColor Cyan
+        $cliArgs = @('prepare-shaders', '--native', $GameDir)
+        if ($Jobs -gt 0) { $cliArgs += @('--jobs', $Jobs.ToString()) }
+        if ($ExtraArgs) { $cliArgs += $ExtraArgs }
+        Invoke-WithFayeEnv $cliExe $cliArgs
+    }
+
+    'logs' {
+        $searchRoots = @(
+            $env:LARP_DATA_DIR,
+            (Join-Path $RepoRoot 'logs'),
+            (Join-Path $env:LOCALAPPDATA 'larp\data'),
+            (Join-Path $env:LOCALAPPDATA 'larp\logs'),
+            (Join-Path $env:LOCALAPPDATA 'Tequila\logs'),
+            (Join-Path $env:LOCALAPPDATA 'Tequila')
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+
+        $logFile = $searchRoots |
+            ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter '*.log' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue } |
+            Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -First 1
+
+        if (-not $logFile) {
+            Write-Warning "No .log files found under: $($searchRoots -join ', ')"
+            return
+        }
+        Write-Host "  Log: $($logFile.FullName) ($($logFile.LastWriteTime))" -ForegroundColor Yellow
+        if ($Follow) {
+            Get-Content -LiteralPath $logFile.FullName -Tail $Tail -Wait
+        } else {
+            Get-Content -LiteralPath $logFile.FullName -Tail $Tail
+        }
+    }
+}

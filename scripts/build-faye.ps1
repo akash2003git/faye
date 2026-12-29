@@ -1,0 +1,298 @@
+<#
+.SYNOPSIS
+Builds Faye (GTA VI PC Native port for i7-11800H + RTX 3060 Laptop 6 GB) without Tauri, Node, pnpm, or NSIS.
+.DESCRIPTION
+Builds the native workspace (`native/`: `tequila_native.dll` and `tequila-native.exe`) and the root CLI
+(`apps/larp`: `tequila.exe` with `--features native-pack`), tuned for Intel Tiger Lake-H (`-C target-cpu=tigerlake`,
+with automatic fallback to `x86-64-v3`).
+.PARAMETER Lto
+Link-time optimization mode: `thin` (default, fast iteration) or `fat` (release).
+.PARAMETER TargetDir
+Cargo output directory. Defaults to `CARGO_TARGET_DIR`, else `<repo>\target`.
+Native artifacts are built into `<TargetDir>\native`.
+.PARAMETER Cpu
+Target CPU passed to `-C target-cpu=...`. Defaults to `tigerlake` (falls back to `x86-64-v3` if unsupported).
+.PARAMETER D3D12Core
+Path to Agility SDK `1.620.2` `D3D12Core.dll`. Defaults to `TEQUILA_D3D12CORE`, then auto-discovers
+`<repo>\D3D12\D3D12Core.dll` and local sibling ports.
+.PARAMETER PipelineList
+Optional pre-collected `render.pipelines` list to bundle into `tequila.exe` (`TEQUILA_NATIVE_LIST`).
+.PARAMETER SkipCli
+Skip building the root CLI (`tequila.exe`). Useful for fast native-only iteration during Phases 1-3.
+.PARAMETER SkipNative
+Skip building `native/` (`tequila_native.dll` and `tequila-native.exe`).
+.PARAMETER Stage
+Copy built binaries and `D3D12Core.dll` into `<repo>\dist\faye` for direct execution.
+.EXAMPLE
+.\scripts\build-faye.ps1 -Lto thin
+.EXAMPLE
+.\scripts\build-faye.ps1 -Lto thin -SkipCli
+.EXAMPLE
+.\scripts\build-faye.ps1 -Lto fat -Stage
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('thin', 'fat')]
+    [string]$Lto = 'thin',
+    [string]$TargetDir = $env:CARGO_TARGET_DIR,
+    [string]$Cpu = 'tigerlake',
+    [string]$D3D12Core = $env:TEQUILA_D3D12CORE,
+    [string]$PipelineList = $env:TEQUILA_NATIVE_LIST,
+    [switch]$SkipCli,
+    [switch]$SkipNative,
+    [switch]$Stage,
+    [switch]$Help
+)
+
+$ErrorActionPreference = 'Stop'
+if ($Help) {
+    Get-Help $PSCommandPath -Detailed
+    return
+}
+
+$AgilitySha256 = '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0'
+$TargetTriple = 'x86_64-pc-windows-msvc'
+$RepoRoot = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
+
+if (-not $TargetDir) {
+    $TargetDir = Join-Path $RepoRoot 'target'
+}
+$TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
+$NativeTargetDir = Join-Path $TargetDir 'native'
+$NativeOutput = Join-Path $NativeTargetDir "$TargetTriple\release"
+$CliOutput = Join-Path $TargetDir "$TargetTriple\release"
+
+function Find-Dxc {
+    if ($env:DXC) {
+        $cmd = Get-Command -Name $env:DXC -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $cmd) { throw "DXC points to '$env:DXC', which could not be found." }
+        return $cmd.Source
+    }
+    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    foreach ($root in @($kits, 'C:\VulkanSDK')) {
+        $rel = if ($root -eq $kits) { 'x64\dxc.exe' } else { 'Bin\dxc.exe' }
+        $versions = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+            Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' |
+            Sort-Object { [version]$_.Name } -Descending
+        foreach ($v in $versions) {
+            $candidate = Join-Path $v.FullName $rel
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
+    }
+    $cmd = Get-Command -Name dxc.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    throw 'DXC (dxc.exe) could not be found. Install Windows SDK 10.0.26100.0+ or set DXC.'
+}
+
+function Find-D3D12Core([string]$Explicit) {
+    if ($Explicit) {
+        $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Explicit)
+        if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+            throw "D3D12Core.dll not found at '$resolved'."
+        }
+        return $resolved
+    }
+    $parent = Split-Path -Parent $RepoRoot
+    $candidates = @(
+        (Join-Path $RepoRoot 'D3D12\D3D12Core.dll'),
+        (Join-Path $parent 'tequila-win64\native\D3D12\D3D12Core.dll'),
+        (Join-Path $parent 'tequila-win64\D3D12\D3D12Core.dll'),
+        (Join-Path $parent 'Prosecco-Gated-V7-Windows-x64\native\D3D12\D3D12Core.dll')
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
+function Resolve-TargetCpu([string]$Requested) {
+    $cpus = & rustc --print target-cpus --target $TargetTriple 2>$null
+    if ($LASTEXITCODE -eq 0 -and ($cpus -match "^\s*$([regex]::Escape($Requested))\b")) {
+        return $Requested
+    }
+    Write-Warning "rustc does not advertise target-cpu '$Requested'; falling back to 'x86-64-v3'."
+    return 'x86-64-v3'
+}
+
+function Join-RustFlags([string]$Repo, [string[]]$Flags) {
+    $user = [Environment]::GetFolderPath('UserProfile')
+    $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $user '.cargo' }
+    $rustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $user '.rustup' }
+    $remap = @(
+        "--remap-path-prefix=$user=~",
+        "--remap-path-prefix=$Repo=faye",
+        "--remap-path-prefix=$rustup=rustup",
+        "--remap-path-prefix=$cargo=cargo"
+    )
+    (@($Flags) + $remap | Where-Object { $_ }) -join [string][char]0x1F
+}
+
+function Invoke-BuildStep([string]$Dir, [hashtable]$EnvVars, [scriptblock]$Command) {
+    $saved = @{}
+    foreach ($k in $EnvVars.Keys) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+        if ($null -eq $EnvVars[$k]) {
+            Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($k, $EnvVars[$k], 'Process')
+        }
+    }
+    Push-Location -LiteralPath $Dir
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Command
+        if ($LASTEXITCODE -ne 0) {
+            throw "Command in '$Dir' failed with exit code $LASTEXITCODE."
+        }
+    } finally {
+        $ErrorActionPreference = $prevPref
+        Pop-Location
+        foreach ($k in $saved.Keys) {
+            if ($null -eq $saved[$k]) {
+                Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process')
+            }
+        }
+    }
+}
+
+$totalSw = [Diagnostics.Stopwatch]::StartNew()
+$commit = (& git -C $RepoRoot rev-parse --short=12 HEAD 2>$null)
+if ($LASTEXITCODE -ne 0 -or -not $commit) { $commit = '000000000000' } else { $commit = $commit.Trim() }
+$buildId = "$commit-" + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+
+$dxc = Find-Dxc
+$resolvedCpu = Resolve-TargetCpu $Cpu
+$resolvedD3D12 = Find-D3D12Core $D3D12Core
+if ($resolvedD3D12) {
+    $hash = (Get-FileHash -LiteralPath $resolvedD3D12 -Algorithm SHA256).Hash
+    if ($hash -ne $AgilitySha256) {
+        Write-Warning "D3D12Core.dll at '$resolvedD3D12' has SHA-256 $hash (expected Agility SDK 1.620.2: $AgilitySha256)."
+    }
+} else {
+    Write-Warning 'Agility SDK 1.620.2 D3D12Core.dll not found; CLI will build without embedded D3D12Core.dll.'
+}
+
+if ($PipelineList) {
+    $PipelineList = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PipelineList)
+    if (-not (Test-Path -LiteralPath $PipelineList -PathType Leaf)) {
+        throw "PipelineList not found at '$PipelineList'."
+    }
+}
+
+$encodedFlags = Join-RustFlags $RepoRoot @('-C', "target-cpu=$resolvedCpu")
+$plainPaths = @{
+    CC_SHELL_ESCAPED_FLAGS = '1'
+    CFLAGS                 = "'/d1trimfile:$RepoRoot\'"
+}
+$cgu = if ($Lto -eq 'fat') { '1' } else { '16' }
+
+Write-Host "=== FAYE BUILD ($buildId) ===" -ForegroundColor Magenta
+Write-Host "  CPU:    $resolvedCpu   LTO: $Lto (CGU=$cgu)" -ForegroundColor Yellow
+Write-Host "  DXC:    $dxc" -ForegroundColor DarkGray
+Write-Host "  Target: $TargetDir" -ForegroundColor DarkGray
+if ($resolvedD3D12) {
+    Write-Host "  D3D12:  $resolvedD3D12" -ForegroundColor DarkGray
+}
+
+$nativeElapsed = $null
+if (-not $SkipNative) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "`n[1/2] Building native/ (tequila_native.dll + tequila-native.exe)..." -ForegroundColor Cyan
+    $nativeEnv = @{
+        DXC                                 = $dxc
+        RUSTFLAGS                           = $null
+        CARGO_ENCODED_RUSTFLAGS             = $encodedFlags
+        CARGO_TARGET_DIR                    = $NativeTargetDir
+        CARGO_PROFILE_RELEASE_LTO           = $Lto
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $cgu
+        TEQUILA_BUILD_ID                    = $buildId
+    } + $plainPaths
+
+    # Build library and binary sequentially (both share the tequila_native stem).
+    Invoke-BuildStep (Join-Path $RepoRoot 'native') $nativeEnv {
+        cargo build --release --locked -p tequila-game --lib --target $TargetTriple
+    }
+    Invoke-BuildStep (Join-Path $RepoRoot 'native') $nativeEnv {
+        cargo build --release --locked -p tequila-game --bin tequila-native --target $TargetTriple
+    }
+
+    foreach ($artifact in @('tequila_native.dll', 'tequila-native.exe')) {
+        $p = Join-Path $NativeOutput $artifact
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+            throw "Expected native artifact missing: '$p'"
+        }
+    }
+    $sw.Stop()
+    $nativeElapsed = $sw.Elapsed
+    Write-Host "  Native build complete in $($nativeElapsed.ToString('mm\:ss\.ff'))" -ForegroundColor Green
+}
+
+$cliElapsed = $null
+if (-not $SkipCli) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "`n[2/2] Building root CLI (tequila.exe --features native-pack)..." -ForegroundColor Cyan
+    $cliEnv = @{
+        DXC                                 = $dxc
+        RUSTFLAGS                           = $null
+        CARGO_ENCODED_RUSTFLAGS             = $encodedFlags
+        CARGO_TARGET_DIR                    = $TargetDir
+        CARGO_PROFILE_RELEASE_LTO           = $Lto
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $cgu
+        TEQUILA_BUILD_ID                    = $buildId
+    } + $plainPaths
+
+    if ((Test-Path -LiteralPath (Join-Path $NativeOutput 'tequila_native.dll') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $NativeOutput 'tequila-native.exe') -PathType Leaf)) {
+        $cliEnv['TEQUILA_NATIVE_DIR'] = $NativeOutput
+    }
+    if ($resolvedD3D12) { $cliEnv['TEQUILA_NATIVE_D3D12'] = $resolvedD3D12 }
+    if ($PipelineList) { $cliEnv['TEQUILA_NATIVE_LIST'] = $PipelineList }
+
+    Invoke-BuildStep $RepoRoot $cliEnv {
+        cargo build --release --locked -p larp --features native-pack --target $TargetTriple
+    }
+    $cliExe = Join-Path $CliOutput 'tequila.exe'
+    if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) {
+        throw "Expected CLI artifact missing: '$cliExe'"
+    }
+    $sw.Stop()
+    $cliElapsed = $sw.Elapsed
+    Write-Host "  CLI build complete in $($cliElapsed.ToString('mm\:ss\.ff'))" -ForegroundColor Green
+}
+
+if ($Stage) {
+    $stageDir = Join-Path $RepoRoot 'dist\faye'
+    $stageNative = Join-Path $stageDir 'native'
+    $stageD3D12 = Join-Path $stageNative 'D3D12'
+    New-Item -ItemType Directory -Force -Path $stageD3D12 | Out-Null
+    foreach ($pair in @(
+        @((Join-Path $CliOutput 'tequila.exe'), (Join-Path $stageDir 'tequila.exe')),
+        @((Join-Path $NativeOutput 'tequila_native.dll'), (Join-Path $stageNative 'tequila_native.dll')),
+        @((Join-Path $NativeOutput 'tequila-native.exe'), (Join-Path $stageNative 'tequila-native.exe'))
+    )) {
+        if (Test-Path -LiteralPath $pair[0] -PathType Leaf) {
+            Copy-Item -LiteralPath $pair[0] -Destination $pair[1] -Force
+        }
+    }
+    if ($resolvedD3D12) {
+        Copy-Item -LiteralPath $resolvedD3D12 -Destination (Join-Path $stageD3D12 'D3D12Core.dll') -Force
+    }
+    Write-Host "`nStaged Faye binaries to $stageDir" -ForegroundColor Magenta
+}
+
+$totalSw.Stop()
+Write-Host "`n=== FAYE BUILD COMPLETE ($($totalSw.Elapsed.ToString('mm\:ss\.ff'))) ===" -ForegroundColor Magenta
+foreach ($p in @(
+    (Join-Path $NativeOutput 'tequila_native.dll'),
+    (Join-Path $NativeOutput 'tequila-native.exe'),
+    (Join-Path $CliOutput 'tequila.exe')
+)) {
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
+        $item = Get-Item -LiteralPath $p
+        $mb = [math]::Round($item.Length / 1MB, 2)
+        Write-Host ("  {0,-22} {1,7} MiB  {2}" -f $item.Name, $mb, $item.FullName)
+    }
+}
