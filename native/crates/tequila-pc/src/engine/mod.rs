@@ -14,6 +14,7 @@ mod buffer_deadline;
 mod bvh_pool;
 pub mod color_filter;
 mod command_pages;
+pub(crate) mod corepolicy;
 mod crashguard;
 pub mod crowds;
 mod csm_tuning;
@@ -28,6 +29,7 @@ pub mod first_person;
 mod futex;
 mod guards;
 mod hair;
+pub(crate) mod hand_over;
 mod hotspots;
 pub mod hud_width;
 mod image;
@@ -139,6 +141,7 @@ pub unsafe fn finish(base: usize, info: &larp_pe::ImageInfo) {
     hotspots::install(base, info);
     // (The thread this runs on is the one the program begins on.)
     placement::first();
+    corepolicy::start();
 }
 
 /// Puts all of them in place.
@@ -174,6 +177,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         view_angle::install(base)?;
         crowds::install(base, hooks)?;
         steady_areas::install(crate::title::BUILD, base);
+        hand_over::install(crate::title::BUILD, base);
         color_filter::install(crate::title::BUILD, base);
         rain_range::install(base, hooks)?;
     }
