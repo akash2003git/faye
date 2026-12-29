@@ -452,6 +452,10 @@ pub(crate) struct Counts {
     /// Slots with a texture that were emptied because their place borrows another's, and those found showing one they did not keep.
     vacated: AtomicU64,
     stale: AtomicU64,
+    /// Retired `Keep::Ours` zombie persistent slots/textures reaped by `Views::reap_retired_ours()`.
+    reaped_slots: AtomicU64,
+    reaped_textures: AtomicU64,
+    reaped_bytes: AtomicU64,
     pub(crate) records: AtomicU64,
     buffers: AtomicU64,
     constants: AtomicU64,
@@ -1804,6 +1808,76 @@ impl Views {
         self.empty_slots_of(these)
     }
 
+    /// Non-blocking zombie reaper for persistent slots in `keeps` still holding `Keep::Ours(Arc<Tex>)`
+    /// long after `Textures::retire()` released the texture (`>= min_frames` old).
+    #[cfg(test)]
+    pub(crate) fn reap_retired_ours(&self, min_frames: u64) -> (u64, u64) {
+        self.reap_retired_ours_inner(min_frames, None)
+    }
+
+    fn reap_retired_ours_inner(&self, min_frames: u64, clear_epoch: Option<u64>) -> (u64, u64) {
+        if !reap_zombie_views_on() {
+            return (0, 0);
+        }
+        let tex_frame = self.textures.current_frame();
+        let mut candidates: Vec<(u32, u32, u64)> = Vec::new();
+        let mut has_unready_retired = false;
+        for shard in &self.keeps {
+            let guard = shard.lock().unwrap_or_else(|e| e.into_inner());
+            for (&slot, keep) in guard.iter() {
+                if let Keep::Ours(t) = keep {
+                    if t.is_retired_for(tex_frame, min_frames) {
+                        candidates.push((slot, t.id, t.bytes()));
+                    } else if t.is_retired_for(tex_frame, 0) {
+                        has_unready_retired = true;
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            if !has_unready_retired && let Some(epoch) = clear_epoch {
+                self.textures.clear_retained_retired_if(epoch);
+            }
+            return (0, 0);
+        }
+        let mut reaped_slots = 0u64;
+        let mut seen_ids = HashSet::new();
+        let mut reaped_bytes = 0u64;
+        for (slot, id, bytes) in candidates {
+            let reaped = {
+                let _making = self.places.making(slot);
+                let still_retired = {
+                    let shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
+                    matches!(shard.get(&slot), Some(Keep::Ours(t)) if t.id == id && t.is_retired_for(tex_frame, min_frames))
+                };
+                if still_retired {
+                    self.turn(slot, None);
+                    self.null(slot, 4);
+                    true
+                } else {
+                    false
+                }
+            };
+            if reaped {
+                self.tell_borrowers(slot);
+                reaped_slots += 1;
+                if seen_ids.insert(id) {
+                    reaped_bytes += bytes;
+                }
+            }
+        }
+        if reaped_slots > 0 {
+            self.went.fetch_add(1, Relaxed);
+            self.counts.reaped_slots.fetch_add(reaped_slots, Relaxed);
+            self.counts.reaped_textures.fetch_add(seen_ids.len() as u64, Relaxed);
+            self.counts.reaped_bytes.fetch_add(reaped_bytes, Relaxed);
+        }
+        if !has_unready_retired && let Some(epoch) = clear_epoch {
+            self.textures.clear_retained_retired_if(epoch);
+        }
+        (reaped_slots, reaped_bytes)
+    }
+
     fn empty_slots_of(&self, these: &HashSet<u32>) -> usize {
         let is = |k: &Keep| matches!(k, Keep::Ours(t) if these.contains(&t.id));
         let shard = |slot: u32| self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
@@ -2721,6 +2795,14 @@ impl Views {
         }
         // (Released outside the lock: the last holder of a texture frees it.)
         drop(done);
+        if reap_zombie_views_on() && now.is_multiple_of(ZOMBIE_REAP_PERIOD) {
+            // Zero-lock fast path (~1 ns atomic load, 0 shard locks) when no retired texture survived `FRAMES`
+            // externally pinned; sweeps and CAS-clears only once all young retired refs have matured and reaped.
+            let epoch = self.textures.retained_retired_epoch();
+            if epoch != 0 {
+                self.reap_retired_ours_inner(ZOMBIE_REAP_FRAMES, Some(epoch));
+            }
+        }
         self.files.frame();
     }
 
@@ -5098,6 +5180,66 @@ fn pt_off_has_no_side_table_or_descriptor_work() {
     assert!(!PtSlots::needed());
     assert_eq!(slots.entries.capacity() + slots.turns.capacity(), 0);
     assert_eq!(std::mem::size_of::<super::pt::PtSlotMeta>(), 12);
+}
+
+/// Frames a retired `Tex` remains untouched in `Views::keeps` before the non-blocking zombie reaper nulls it.
+const ZOMBIE_REAP_FRAMES: u64 = 18;
+const ZOMBIE_REAP_PERIOD: u64 = 30;
+
+/// Reaps retired `Keep::Ours` zombie `Arc<Tex>` references pinned in persistent descriptor slots (`LARP_REAP_ZOMBIE_VIEWS=0` disables).
+fn reap_zombie_views_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_REAP_ZOMBIE_VIEWS")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn zombie_reaper_zero_lock_fast_path_and_frame_triggered_reap() {
+    use super::testgpu::Gpu;
+    let Some(gpu) = Gpu::get() else { return };
+    let space = Arc::new(Space::new(&gpu.device).unwrap());
+    let textures = Arc::new(Textures::with_rest_targets(&gpu.device, false).unwrap());
+    let tables = Arc::new(Mapped::new(&gpu.device, WORDS + 65536).unwrap());
+    let v = Views::new(&gpu.device, Arc::clone(&space), Arc::clone(&textures), tables, Files::new(&gpu.device).unwrap()).unwrap();
+    let shape = [3, 0, 0, 0, 512, 0, 512, 1 | 1 << 16, 28, 1, 0, 0, 1, 0];
+
+    // 1. Clean texture retirement (not pinned in any view): epoch stays 0 across full ZOMBIE_REAP_PERIOD.
+    let clean = textures.of(0x8800, &shape).unwrap();
+    drop(clean);
+    textures.let_go(0x8800, 0);
+    for _ in 0..ZOMBIE_REAP_PERIOD {
+        textures.frame();
+        v.frame();
+    }
+    assert_eq!(textures.retained_retired_epoch(), 0);
+
+    // 2. Pinned zombie texture: `Textures::frame()` arms watch after `FRAMES`, keeps it armed while young,
+    //    and `Views::frame()` automatically reaps and CAS-clears back to 0 once matured.
+    let zombie = textures.of(0x8801, &shape).unwrap();
+    let zweak = Arc::downgrade(&zombie);
+    v.turn(105, Some(Keep::Ours(zombie)));
+    textures.let_go(0x8801, 0);
+    for _ in 0..(FRAMES + 2) {
+        textures.frame();
+    }
+    assert!(textures.retained_retired_epoch() > 0, "pinned retired texture must arm zombie watch");
+    assert_eq!(v.reap_retired_ours(ZOMBIE_REAP_FRAMES), (0, 0), "must not reap before ZOMBIE_REAP_FRAMES");
+    for _ in 0..ZOMBIE_REAP_FRAMES {
+        textures.frame();
+    }
+    for _ in 0..ZOMBIE_REAP_PERIOD {
+        v.frame();
+    }
+    assert_eq!(v.counts.reaped_slots.load(Relaxed), 1);
+    assert_eq!(textures.retained_retired_epoch(), 0);
+    for _ in 0..(FRAMES + 2) {
+        v.frame();
+    }
+    assert_eq!(zweak.strong_count(), 0, "reaped zombie texture must drop cleanly after FRAMES");
+    assert_eq!(gpu.complaints(), Vec::<String>::new());
 }
 
 #[cfg(test)]

@@ -428,6 +428,8 @@ pub(crate) struct Tex {
     residency_low: AtomicBool,
     /// Number of demote -> repromote round-trips (`>= COLD_RTDS_MAX_REPROMOTES` grants permanent immunity).
     repromote_count: AtomicU8,
+    /// Frame number when `Textures::retire()` retired this texture (`0` while live).
+    retired_at: AtomicU64,
 }
 
 // SAFETY: D3D12 resources are free-threaded.
@@ -522,6 +524,13 @@ impl Tex {
     }
 
     /// Memory of the card behind it and its twins.
+    /// Returns true once `Textures::retire()` has retired this texture for at least `min_frames`.
+    #[inline]
+    pub(crate) fn is_retired_for(&self, now: u64, min_frames: u64) -> bool {
+        let at = self.retired_at.load(Relaxed);
+        at != 0 && now.saturating_sub(at) >= min_frames
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
         self.own_bytes + self.beside.as_ref().map_or(0, |b| b.bytes())
     }
@@ -1513,6 +1522,7 @@ impl Textures {
             used: AtomicU64::new(self.frame.load(Relaxed)),
             residency_low: AtomicBool::new(false),
             repromote_count: AtomicU8::new(0),
+            retired_at: AtomicU64::new(0),
         };
         self.name(&tex, std::iter::once(&tex.resource));
         if let Some(twins) = tex.twins() {
@@ -2061,6 +2071,8 @@ impl Textures {
         let bytes = t.bytes();
         self.counts.given_up.fetch_add(bytes, Relaxed);
         let mut gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
+        let retired_frame = self.frame.load(Relaxed).max(1);
+        t.retired_at.store(retired_frame, Relaxed);
         self.waiting.fetch_add(bytes, Relaxed);
         if let Some(retired) = &self.retired_bytes {
             retired.fetch_add(bytes, Relaxed);
@@ -2289,10 +2301,22 @@ impl Textures {
         demoted
     }
 
+    /// Current frame counter of `Textures`.
+    #[inline]
+    pub(crate) fn current_frame(&self) -> u64 {
+        self.frame.load(Relaxed)
+    }
+
     /// Monotonic count of retired `Arc<Tex>` instances still externally retained past the `FRAMES` grace window.
-    #[allow(dead_code)]
-    pub(crate) fn retained_after_retire(&self) -> u64 {
-        self.retained_after_retire.load(Relaxed)
+    #[inline]
+    pub(crate) fn retained_retired_epoch(&self) -> u64 {
+        self.retained_after_retire.load(Acquire)
+    }
+
+    /// Clears the zombie watch back to `0` if no newer retained-retired texture appeared during the sweep.
+    #[inline]
+    pub(crate) fn clear_retained_retired_if(&self, expected: u64) {
+        let _ = self.retained_after_retire.compare_exchange(expected, 0, AcqRel, Relaxed);
     }
 
     /// Whether the object's texture is still the one with this number. (No use of it.)
