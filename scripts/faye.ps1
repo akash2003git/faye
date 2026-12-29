@@ -127,7 +127,9 @@ $fayeEnv = [ordered]@{
     FAYE_RAM_TRIM           = '1'
     LARP_RAM_TRIM           = 'driver-cache'
     FAYE_SPILL_RAM_FLOOR_MB = '512'
-    FAYE_SPACE_SPILL_PHYS_MARGIN_MB = '256'
+    FAYE_SPACE_COMPACT      = '1'
+    FAYE_SPACE_SPILL_PHYS_MARGIN_MB = '384'
+    FAYE_SPACE_LOCAL_CAP_MB = $(if ($Denoiser -eq 'reblur') { '1408' } else { '1536' })
     FAYE_PSO_FLOOR          = '5120'
     # Phase 2: Zero-Loss GPU, CPU & Frame-Pacing Headroom (30 FPS lock).
     FAYE_HAND_OVER          = '1'
@@ -174,6 +176,28 @@ switch ($Denoiser) {
     }
 }
 
+# Preserve caller-set process environment overrides (e.g. $env:FAYE_* / $env:LARP_PC_*),
+# unless explicitly forced by a CLI flag (-Profile, -Denoiser, -SteadyGI, -GameDir).
+$cliForced = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+if ($PSBoundParameters.ContainsKey('GameDir')) { [void]$cliForced.Add('LARP_GAME_DIR') }
+if ($PSBoundParameters.ContainsKey('Profile')) { [void]$cliForced.Add('LARP_UPSCALER_SCALE') }
+if ($PSBoundParameters.ContainsKey('SteadyGI')) { [void]$cliForced.Add('LARP_STEADY_INDIRECT_LIGHT') }
+if ($PSBoundParameters.ContainsKey('Denoiser')) {
+    foreach ($dk in @('LARP_RR', 'LARP_RR_RAW_TITLE', 'FAYE_REBLUR', 'LARP_REBLUR_HITDIST', 'LARP_REBLUR_TOKSVIG')) {
+        [void]$cliForced.Add($dk)
+    }
+}
+$callerOverrides = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($k in @($fayeEnv.Keys)) {
+    if (-not $cliForced.Contains($k)) {
+        $existing = [Environment]::GetEnvironmentVariable($k, 'Process')
+        if (-not [string]::IsNullOrEmpty($existing)) {
+            $fayeEnv[$k] = $existing
+            [void]$callerOverrides.Add($k)
+        }
+    }
+}
+
 function Invoke-WithFayeEnv([string]$ExePath, [string[]]$CliArgs) {
     if ($DryRun) {
         Write-Host "[DryRun] $ExePath $($CliArgs -join ' ')" -ForegroundColor Yellow
@@ -210,7 +234,8 @@ switch ($Command) {
         Write-Host "  CLI Bin:   $(if ($cliExe) { $cliExe } else { 'NOT BUILT (run .\scripts\build-faye.ps1)' })"
         Write-Host "`n  Active Environment Defaults:" -ForegroundColor Cyan
         foreach ($k in $fayeEnv.Keys) {
-            Write-Host ("    {0,-26} = {1}" -f $k, $fayeEnv[$k])
+            $tag = if ($callerOverrides.Contains($k)) { '  [caller override]' } else { '' }
+            Write-Host ("    {0,-32} = {1}{2}" -f $k, $fayeEnv[$k], $tag)
         }
         if ($cliExe -and -not $DryRun) {
             Write-Host "`n  Runtime Config Check:" -ForegroundColor Cyan
