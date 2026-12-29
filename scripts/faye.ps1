@@ -44,6 +44,8 @@ param(
     [ValidateSet('vanilla', 'reblur', 'rr', 'rr-force')]
     [string]$Denoiser = 'vanilla',
 
+    [switch]$SteadyGI,
+
     [string]$GameDir = $env:LARP_GAME_DIR,
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [int]$Jobs = 0,
@@ -135,6 +137,8 @@ $fayeEnv = [ordered]@{
     LARP_PC_STATIC_ANISO    = '1'
     LARP_CSM_NO_HALFRES     = '1'
     LARP_RT_STEADY_OBJECTS  = '1'
+    # Phase 3: Optical Fidelity & Denoising (opt-in Steady GI + BEER + REBLUR).
+    LARP_STEADY_INDIRECT_LIGHT = $(if ($SteadyGI) { '1' } else { '0' })
 }
 
 $dlssDir = Join-Path $RepoRoot 'dist\faye\dlss'
@@ -146,18 +150,27 @@ switch ($Denoiser) {
     'vanilla' {
         $fayeEnv['LARP_RR'] = 'off'
         $fayeEnv['LARP_RR_RAW_TITLE'] = '0'
+        $fayeEnv['FAYE_REBLUR'] = '0'
     }
     'reblur' {
         $fayeEnv['LARP_RR'] = 'off'
         $fayeEnv['LARP_RR_RAW_TITLE'] = '0'
-        Write-Warning 'Phase 3 pending: BEER + REBLUR (NRD v4.18.0) is not yet integrated; running with vanilla denoiser.'
+        $fayeEnv['FAYE_REBLUR'] = '1'
+        $fayeEnv['LARP_REBLUR_HITDIST'] = '1'
+        $fayeEnv['LARP_REBLUR_TOKSVIG'] = '1'
+        $reblurDll = Join-Path $RepoRoot 'dist\faye\native\Prosecco-Reblur.dll'
+        if (-not (Test-Path -LiteralPath $reblurDll -PathType Leaf)) {
+            Write-Warning "Prosecco-Reblur.dll not found at '$reblurDll'. Run '.\scripts\build-faye.ps1 -Lto thin -SkipCli -Stage' to stage it."
+        }
     }
     'rr' {
         $fayeEnv['LARP_RR'] = 'on'
+        $fayeEnv['FAYE_REBLUR'] = '0'
         Write-Host '  Note: LARP_RR=on auto-pauses on <9.5 GiB GPUs under VRAM pressure; use -Denoiser rr-force to override.' -ForegroundColor DarkYellow
     }
     'rr-force' {
         $fayeEnv['LARP_RR'] = 'force'
+        $fayeEnv['FAYE_REBLUR'] = '0'
     }
 }
 

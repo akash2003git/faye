@@ -120,6 +120,21 @@ function Find-DlssDir {
     return $null
 }
 
+$ReblurSha256 = '8A9FE4EAE4CEC062C4C78E6753F6F9977C1C039C3268B0CB2F380BCEAFB3BB49'
+
+function Find-ReblurDll {
+    $parent = Split-Path -Parent $RepoRoot
+    $candidates = @(
+        (Join-Path $RepoRoot 'native\Prosecco-Reblur.dll'),
+        (Join-Path $parent 'Prosecco-Gated-V7-Windows-x64\native\Prosecco-Reblur.dll'),
+        (Join-Path $RepoRoot 'dist\faye\native\Prosecco-Reblur.dll')
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
 function Resolve-TargetCpu([string]$Requested) {
     $cpus = & rustc --print target-cpus --target $TargetTriple 2>$null
     if ($LASTEXITCODE -eq 0 -and ($cpus -match "^\s*$([regex]::Escape($Requested))\b")) {
@@ -319,6 +334,20 @@ if ($Stage) {
         Write-Host "  Staged DLSS DLLs from $dlssSrc -> $stageDlss" -ForegroundColor Green
     } else {
         Write-Warning 'nvngx_dlss.dll not found in <repo>\dlss or sibling ports; DLSS will fall back to TAAU!'
+    }
+    $reblurSrc = Find-ReblurDll
+    if ($reblurSrc) {
+        $reblurDst = Join-Path $stageNative 'Prosecco-Reblur.dll'
+        $reblurHash = (Get-FileHash -LiteralPath $reblurSrc -Algorithm SHA256).Hash
+        if ($reblurHash -ne $ReblurSha256) {
+            throw "Prosecco-Reblur.dll at '$reblurSrc' has SHA-256 $reblurHash (expected $ReblurSha256)."
+        }
+        if ($reblurSrc -ne $reblurDst) {
+            Copy-Item -LiteralPath $reblurSrc -Destination $reblurDst -Force
+        }
+        Write-Host "  Staged Prosecco-Reblur.dll (SHA-256 verified) -> $reblurDst" -ForegroundColor Green
+    } else {
+        Write-Warning 'Prosecco-Reblur.dll not found; -Denoiser reblur will require Prosecco-Reblur.dll in dist\faye\native\.'
     }
     Write-Host "`nStaged Faye binaries to $stageDir" -ForegroundColor Magenta
 }
