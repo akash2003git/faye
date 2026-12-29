@@ -218,6 +218,43 @@ if ($PipelineList) {
     if (-not (Test-Path -LiteralPath $PipelineList -PathType Leaf)) {
         throw "PipelineList not found at '$PipelineList'."
     }
+} elseif (-not $SkipCli) {
+    $vendoredGz = Join-Path $RepoRoot '.github\native-pipelines.gz'
+    if (Test-Path -LiteralPath $vendoredGz -PathType Leaf) {
+        New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+        $carried = Join-Path $TargetDir 'native-pipelines.carried'
+        $needsExtract = (-not (Test-Path -LiteralPath $carried -PathType Leaf)) -or
+            ((Get-Item -LiteralPath $carried).LastWriteTimeUtc -lt (Get-Item -LiteralPath $vendoredGz).LastWriteTimeUtc) -or
+            ((Get-Item -LiteralPath $carried).Length -eq 0)
+        if ($needsExtract) {
+            $tmp = "$carried.$([guid]::NewGuid().ToString('N')).part"
+            try {
+                $inFs = [System.IO.File]::OpenRead($vendoredGz)
+                try {
+                    $gz = [System.IO.Compression.GZipStream]::new($inFs, [System.IO.Compression.CompressionMode]::Decompress)
+                    try {
+                        $outFs = [System.IO.File]::Create($tmp)
+                        try {
+                            $gz.CopyTo($outFs)
+                        } finally {
+                            $outFs.Dispose()
+                        }
+                    } finally {
+                        $gz.Dispose()
+                    }
+                } finally {
+                    $inFs.Dispose()
+                }
+                if (Test-Path -LiteralPath $carried -PathType Leaf) {
+                    Remove-Item -LiteralPath $carried -Force
+                }
+                [System.IO.File]::Move($tmp, $carried)
+            } finally {
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $PipelineList = $carried
+    }
 }
 
 $encodedFlags = Join-RustFlags $RepoRoot @('-C', "target-cpu=$resolvedCpu")
@@ -239,6 +276,9 @@ Write-Host "  DXC:    $dxc" -ForegroundColor DarkGray
 Write-Host "  Target: $TargetDir" -ForegroundColor DarkGray
 if ($resolvedD3D12) {
     Write-Host "  D3D12:  $resolvedD3D12" -ForegroundColor DarkGray
+}
+if ($PipelineList) {
+    Write-Host "  List:   $PipelineList" -ForegroundColor DarkGray
 }
 
 $nativeElapsed = $null
@@ -304,6 +344,52 @@ if (-not $SkipCli) {
     $cliExe = Join-Path $CliOutput 'tequila.exe'
     if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) {
         throw "Expected CLI artifact missing: '$cliExe'"
+    }
+    if ($PipelineList) {
+        $zCandidates = @(Get-ChildItem -Path (Join-Path $CliOutput 'build\larp-*\out\render.pipelines.z') -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTimeUtc -Descending)
+        if ($zCandidates.Count -eq 0) {
+            throw "Embedded pipeline list verification failed: no render.pipelines.z found under '$CliOutput\build\larp-*\out\'."
+        }
+        $zFile = $zCandidates[0]
+        $zBytes = [System.IO.File]::ReadAllBytes($zFile.FullName)
+        if ($zBytes.Length -eq 0) {
+            throw "Embedded pipeline list verification failed: '$($zFile.FullName)' is empty."
+        }
+        $msIn = [System.IO.MemoryStream]::new($zBytes)
+        $msOut = [System.IO.MemoryStream]::new()
+        try {
+            $ds = [System.IO.Compression.DeflateStream]::new($msIn, [System.IO.Compression.CompressionMode]::Decompress)
+            try {
+                $ds.CopyTo($msOut)
+            } finally {
+                $ds.Dispose()
+            }
+            $unpackedLen = $msOut.Length
+            $header = [System.Text.Encoding]::ASCII.GetString($msOut.ToArray(), 0, [Math]::Min(8, $unpackedLen))
+        } finally {
+            $msOut.Dispose()
+            $msIn.Dispose()
+        }
+        $inputLen = (Get-Item -LiteralPath $PipelineList).Length
+        if ($header -ne 'VICPSOS1' -or $unpackedLen -lt $inputLen) {
+            throw "Embedded pipeline list verification failed: header='$header', unpacked=$unpackedLen < input=$inputLen."
+        }
+        $exeBytes = [System.IO.File]::ReadAllBytes($cliExe)
+        $found = $false
+        $firstByte = $zBytes[0]
+        $maxStart = $exeBytes.Length - $zBytes.Length
+        for ($idx = [Array]::IndexOf($exeBytes, $firstByte, 0); $idx -ge 0 -and $idx -le $maxStart; $idx = [Array]::IndexOf($exeBytes, $firstByte, $idx + 1)) {
+            $match = $true
+            for ($j = 1; $j -lt $zBytes.Length; $j++) {
+                if ($exeBytes[$idx + $j] -ne $zBytes[$j]) { $match = $false; break }
+            }
+            if ($match) { $found = $true; break }
+        }
+        if (-not $found) {
+            throw "Embedded pipeline list verification failed: render.pipelines.z ($($zBytes.Length) bytes) not found inside '$cliExe'."
+        }
+        Write-Host "  Verified embedded pipeline list in tequila.exe ($($zBytes.Length) B compressed -> $unpackedLen B VICPSOS1)" -ForegroundColor Green
     }
     $sw.Stop()
     $cliElapsed = $sw.Elapsed
