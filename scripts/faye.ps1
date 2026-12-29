@@ -126,6 +126,11 @@ $fayeEnv = [ordered]@{
     LARP_RAM_TRIM           = 'driver-cache'
     FAYE_SPILL_RAM_FLOOR_MB = '512'
     FAYE_PSO_FLOOR          = '5120'
+    # Phase 2: Zero-Loss GPU, CPU & Frame-Pacing Headroom (30 FPS lock).
+    FAYE_HAND_OVER          = '1'
+    FAYE_HIGH_RES_TIMER     = '1'
+    FAYE_CORE_POLICY        = '1'
+    FAYE_MENU_FPS_CAP       = '30'
     LARP_PC_STATIC_ANISO    = '1'
     LARP_CSM_NO_HALFRES     = '1'
     LARP_RT_STEADY_OBJECTS  = '1'
