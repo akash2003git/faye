@@ -379,7 +379,18 @@ pub(super) fn invalidate_look_cache() {
 fn run_spill_trim(plan: TrimPlan) -> (u32, u64, u64, u64, bool) {
     let (files_heaps, files_bytes) = super::files_card::trim_empties(plan.min_age, plan.keep_spare_per_kind);
     let used_multi_pool = plan.multi_pool || files_bytes == 0;
-    (files_heaps, files_bytes, files_bytes, 0, used_multi_pool)
+    let (extra_heaps, extra_bytes) = if used_multi_pool {
+        super::hooks::trim_renderer_empties(plan.min_age, plan.keep_spare_space)
+    } else {
+        (0, 0)
+    };
+    (
+        files_heaps.saturating_add(extra_heaps),
+        files_bytes.saturating_add(extra_bytes),
+        files_bytes,
+        extra_bytes,
+        used_multi_pool,
+    )
 }
 
 /// A frame ended: whether the card's memory is short is looked at anew.

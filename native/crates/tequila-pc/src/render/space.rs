@@ -273,8 +273,21 @@ const BLOCK: u16 = NAMED - 1;
 pub(crate) const SHORT: u64 = 0x7fff_0000;
 /// `MEM_TOP_DOWN`: from the highest free addresses on (low ones are what the title gets for its own 32-bit requests).
 const MEM_TOP_DOWN: u32 = 0x10_0000;
-/// How much of them we ask for, the first that is to be had.
-const SECOND: [u64; 5] = [1 << 30, 768 << 20, 512 << 20, 256 << 20, 128 << 20];
+/// How much of them we ask for, the first that is to be had (`VirtualAlloc2 MEM_RESERVE | PAGE_NOACCESS`: 0 B RAM/VRAM).
+/// Expanded to `1,904 MiB` (Prosecco-Gated Wave D2.7.3) to eliminate constant-copy fallbacks during heavy surges.
+const SECOND: [u64; 11] = [
+    1904 << 20,
+    1856 << 20,
+    1792 << 20,
+    1664 << 20,
+    1536 << 20,
+    1280 << 20,
+    1 << 30,
+    768 << 20,
+    512 << 20,
+    256 << 20,
+    128 << 20,
+];
 
 /// Memory of the card that the processor writes in place.
 const UPLOAD: D3D12_HEAP_PROPERTIES = D3D12_HEAP_PROPERTIES {
@@ -855,8 +868,9 @@ pub(crate) struct Counts {
     stayed: AtomicU64,
     pub(crate) heaps_most: AtomicU64,
     pub(crate) heaps_gone: AtomicU64,
-    /// Heaps made ahead, and by whoever needed one at once.
+    /// Heaps made ahead, recycled in-place from fence-retired `gone`, and by whoever needed one at once.
     pub(crate) ahead: AtomicU64,
+    pub(crate) recycled_heaps: AtomicU64,
     pub(crate) at_once: AtomicU64,
     pub(crate) mappings: AtomicU64,
     pub(crate) mapping_us: AtomicU64,
@@ -2023,6 +2037,18 @@ impl Space {
                     continue;
                 }
                 let more = refill.and_then(|spill| self.placement.ahead(self.pressure(), spill, room.unwrap_or(false)));
+                if let Some(properties) = more
+                    && (properties == SPILL || !self.placement.guard(self.pressure()))
+                    && let Some(recycled) = self.take_recyclable_gone(&mut b, properties == SPILL)
+                {
+                    let n = Self::deal(&mut b, recycled);
+                    b.empty.push_back((self.frames(), n, Instant::now()));
+                    self.counts.recycled_heaps.fetch_add(1, Relaxed);
+                    let gone = self.past(&mut b);
+                    drop(b);
+                    self.let_heaps_go(gone, true);
+                    return Ok(true);
+                }
                 let gone = self.past(&mut b);
                 if more.is_some() || !gone.is_empty() {
                     break (gone, more);
@@ -2053,6 +2079,63 @@ impl Space {
         let limit = if self.reaper.is_some() && !self.worker.load(Acquire) { (64 << 20) / HEAP as usize } else { usize::MAX };
         let count = b.gone.iter().take(limit).take_while(|(sent, _)| *sent <= done).count();
         b.gone.drain(..count).map(|(_, h)| h).collect()
+    }
+
+    /// Reclaims one fence-retired dealt heap from `b.gone` matching `spill` in place without issuing
+    /// WDDM `CreateHeap` / `Release` calls (Prosecco-Gated Wave D2.7.4), preserving `1 MiB` dealt heaps.
+    fn take_recyclable_gone(&self, b: &mut Backing, spill: bool) -> Option<Heap> {
+        if b.gone.is_empty() {
+            return None;
+        }
+        let done = self.mapper.done();
+        let pos = b.gone.iter().take_while(|(sent, _)| *sent <= done).position(|(_, h)| h.spill == spill)?;
+        b.gone.remove(pos).map(|(_, h)| h)
+    }
+
+    /// Non-blocking selective empty dealt-heap trim for `card::SpillGuard` during strained over-physical
+    /// VRAM surges: retires excess aged empty `1 MiB` dealt heaps while preserving `keep_spare_4m` * 4 warm spares.
+    pub(super) fn trim_empties(&self, min_age: Duration, keep_spare_4m: usize) -> (u32, u64) {
+        let Ok(mut b) = self.backing.try_lock() else { return (0, 0) };
+        let keep_spare = (((keep_spare_4m as u64) * (4 << 20)) / HEAP).max(1) as usize;
+        let idle = |t: &Tiles| t.used == 0 && t.heap.is_some() && !t.shows.is_empty();
+        let mut idle_count = b.heaps.iter().filter(|t| idle(t)).count();
+        if idle_count <= keep_spare {
+            let past = self.past(&mut b);
+            drop(b);
+            self.let_heaps_go(past, false);
+            return (0, 0);
+        }
+        let mut going = Vec::new();
+        let mut retained = VecDeque::with_capacity(b.empty.len());
+        let mut freed_bytes = 0u64;
+        while let Some((since, n, at)) = b.empty.pop_front() {
+            if !idle(&b.heaps[n as usize]) || b.empty.iter().any(|e| e.1 == n) {
+                continue;
+            }
+            if idle_count <= keep_spare || at.elapsed() < min_age {
+                retained.push_back((since, n, at));
+                continue;
+            }
+            if let Some(h) = self.nothing_leads_to(&mut b, n) {
+                idle_count -= 1;
+                freed_bytes += HEAP;
+                going.push(h);
+            }
+        }
+        b.empty = retained;
+        let freed_count = going.len() as u32;
+        if !going.is_empty() {
+            let after = self.mapper.sent();
+            b.gone.extend(going.into_iter().map(|h| (after, h)));
+        }
+        let past = self.past(&mut b);
+        let notify = self.worker.load(Acquire) && (freed_count > 0 || !b.gone.is_empty());
+        drop(b);
+        self.let_heaps_go(past, false);
+        if notify {
+            self.called.notify_one();
+        }
+        (freed_count, freed_bytes)
     }
 
     fn let_heaps_go(&self, gone: Vec<Heap>, on_worker: bool) {
@@ -2209,12 +2292,17 @@ impl Space {
                     // Use local holes before growing either pool. Never change the memory of a published tile.
                     let mut spill = b.free.is_empty() && self.placement.spill_now(b, self.pressure());
                     if b.free_in(spill).is_empty() {
-                        let hurry = std::time::Instant::now();
-                        let heap = make(spill).map_err(|why| undo(b, &fresh, why))?;
-                        spill = heap.spill;
-                        Self::deal(b, heap);
-                        self.counts.at_once.fetch_add(1, Relaxed);
-                        slow::spent(On::Heaps, hurry.elapsed());
+                        if let Some(recycled) = self.take_recyclable_gone(b, spill) {
+                            Self::deal(b, recycled);
+                            self.counts.recycled_heaps.fetch_add(1, Relaxed);
+                        } else {
+                            let hurry = std::time::Instant::now();
+                            let heap = make(spill).map_err(|why| undo(b, &fresh, why))?;
+                            spill = heap.spill;
+                            Self::deal(b, heap);
+                            self.counts.at_once.fetch_add(1, Relaxed);
+                            slow::spent(On::Heaps, hurry.elapsed());
+                        }
                     }
                     // (The first ones first: the heaps behind them run empty.)
                     let tile = b.free_in(spill).pop_first().ok_or_else(|| undo(b, &fresh, "no tile".into()))?;
@@ -3978,10 +4066,14 @@ mod tests {
                 worst = worst.max(began.elapsed());
             }
             let at_once = space.counts.at_once.load(Relaxed);
-            println!("stock kept: {on}; {at_once} heaps made by the frames, the worst frame {:.2} ms in it", worst.as_secs_f64() * 1e3);
-            at_once
+            let recycled = space.counts.recycled_heaps.load(Relaxed);
+            println!("stock kept: {on}; {at_once} heaps made by the frames ({recycled} recycled from gone), the worst frame {:.2} ms in it", worst.as_secs_f64() * 1e3);
+            (at_once, recycled)
         };
-        assert_eq!((play(false), play(true)), (78 - 16, 0));
+        let ((at_once_off, recycled_off), (at_once_on, recycled_on)) = (play(false), play(true));
+        assert_eq!(at_once_off + recycled_off, 78 - 16);
+        assert!(recycled_off > 0, "gone heap recycling must reclaim retired heaps in place");
+        assert_eq!((at_once_on, recycled_on), (0, 0));
         assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 
@@ -4932,5 +5024,35 @@ mod tests {
         let shifted = split_window_runs(start, 2, 3, 11);
         assert_eq!(shifted.len(), 1);
         assert_eq!((shifted[0].window, shifted[0].to, shifted[0].from, shifted[0].tiles, shifted[0].heap), (boundary / STEP, 0, 0, 3, 11));
+    }
+
+    #[test]
+    fn second_ladder_starts_at_1904_mib_and_gone_heaps_recycle_in_place() {
+        assert_eq!(SECOND[0], 1904 << 20);
+        assert!(SECOND.windows(2).all(|w| w[0] > w[1]));
+
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Space::new(&gpu.device).unwrap();
+        let bytes = [0xABu8; 64];
+        let a1 = 6u64 << 30;
+        // SAFETY: live stack bytes.
+        unsafe { space.write(a1, bytes.as_ptr(), bytes.len() as u64) }.unwrap();
+        // Retire a completed local heap into `b.gone` and verify `take_recyclable_gone` recycles it in place.
+        {
+            let mut b = space.lock();
+            let done = space.mapper.done();
+            let heap = space.make_heap(HEAP, D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() }, D3D12_HEAP_FLAG_NONE).unwrap();
+            let before_heaps = space.counts.heaps.load(Relaxed);
+            b.gone.push_back((done, heap));
+            let recycled = space.take_recyclable_gone(&mut b, false).expect("fence-retired heap should recycle");
+            assert!(!recycled.spill);
+            assert!(b.gone.is_empty());
+            assert_eq!(space.counts.heaps.load(Relaxed), before_heaps);
+            // Put back with future fence -> must NOT recycle while GPU mapper is in flight.
+            b.gone.push_back((done + 1, recycled));
+            assert!(space.take_recyclable_gone(&mut b, false).is_none());
+            b.gone.clear();
+        }
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 }
