@@ -441,6 +441,158 @@ pub(super) fn look() {
         }
     }
     super::rr::has_room(memory.map_or(0, |[_, room]| room), short);
+    vram_reserve_tick();
+}
+
+/// AMER WDDM local VRAM reservation (`FAYE_VRAM_RESERVE`, default `1` on `< 10 GiB` cards):
+/// calls `IDXGIAdapter3::SetVideoMemoryReservation` with a 16 MiB safety margin below
+/// `AvailableForReservation`, 32 MiB hysteresis, and 1 s cadence so background Windows apps
+/// cannot shrink the local DXGI budget mid-session.
+const VRAM_RESERVE_AUTO_UNDER: u64 = 10 << 30;
+const VRAM_RESERVE_INTERVAL: Duration = Duration::from_secs(1);
+const VRAM_RESERVE_SAFETY_MARGIN: u64 = 16 << 20;
+const VRAM_RESERVE_HYSTERESIS: u64 = 32 << 20;
+const VRAM_RESERVE_MAX_REFUSALS: u32 = 5;
+
+fn vram_reserve_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("FAYE_VRAM_RESERVE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+fn vram_reserve_enabled(on: bool, dedicated: u64) -> bool {
+    on && dedicated > 0 && dedicated < VRAM_RESERVE_AUTO_UNDER
+}
+
+fn vram_reserve_target(system_budget: u64, available_for_reservation: u64) -> u64 {
+    let safe_available = if available_for_reservation > VRAM_RESERVE_SAFETY_MARGIN {
+        available_for_reservation - VRAM_RESERVE_SAFETY_MARGIN
+    } else {
+        available_for_reservation
+    };
+    system_budget.min(safe_available)
+}
+
+fn vram_reserve_should_update(
+    held: Option<u64>,
+    current_reservation: u64,
+    available_for_reservation: u64,
+    target: u64,
+) -> bool {
+    if target == 0 {
+        return false;
+    }
+    let Some(prev) = held else {
+        return true;
+    };
+    target.abs_diff(prev) >= VRAM_RESERVE_HYSTERESIS
+        || current_reservation.saturating_add(VRAM_RESERVE_HYSTERESIS) <= target
+        || (available_for_reservation < prev && target < prev)
+}
+
+struct VramReserveState {
+    last_check: Option<Instant>,
+    logged_init: bool,
+    held: Option<u64>,
+    refusals: u32,
+    stopped: bool,
+}
+
+static VRAM_RESERVE: Mutex<VramReserveState> = Mutex::new(VramReserveState {
+    last_check: None,
+    logged_init: false,
+    held: None,
+    refusals: 0,
+    stopped: false,
+});
+
+static VRAM_RESERVED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[allow(dead_code)]
+pub(super) fn vram_reserved_bytes() -> u64 {
+    VRAM_RESERVED_BYTES.load(Relaxed)
+}
+
+fn vram_reserve_tick() {
+    let Ok(mut st) = VRAM_RESERVE.try_lock() else {
+        return;
+    };
+    if st.stopped {
+        return;
+    }
+    if st.last_check.is_some_and(|at| at.elapsed() < VRAM_RESERVE_INTERVAL) {
+        return;
+    }
+    st.last_check = Some(Instant::now());
+
+    if !st.logged_init {
+        st.logged_init = true;
+        let dedicated = physical_vram_bytes();
+        let enabled = vram_reserve_enabled(vram_reserve_on(), dedicated);
+        tracing::info!(
+            enabled,
+            dedicated_mib = dedicated >> 20,
+            "PC renderer: WDDM local VRAM reservation (FAYE_VRAM_RESERVE)"
+        );
+        if !enabled {
+            st.stopped = true;
+            return;
+        }
+    }
+
+    let Some(adapter) = adapter3() else {
+        st.stopped = true;
+        return;
+    };
+    let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+    // SAFETY: plain DXGI query on the cached live adapter.
+    if unsafe { adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.is_err() {
+        st.stopped = true;
+        return;
+    }
+    let target = vram_reserve_target(info.Budget, info.AvailableForReservation);
+    if !vram_reserve_should_update(st.held, info.CurrentReservation, info.AvailableForReservation, target) {
+        return;
+    }
+
+    // SAFETY: plain DXGI reservation call on the cached live adapter.
+    match unsafe { adapter.SetVideoMemoryReservation(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, target) } {
+        Ok(()) => {
+            let prev_held_mib = st.held.unwrap_or(0) >> 20;
+            st.held = Some(target);
+            st.refusals = 0;
+            VRAM_RESERVED_BYTES.store(target, Relaxed);
+            tracing::info!(
+                asked_mib = target >> 20,
+                available_mib = info.AvailableForReservation >> 20,
+                budget_mib = info.Budget >> 20,
+                prev_held_mib,
+                prev_current_mib = info.CurrentReservation >> 20,
+                "PC renderer: updated WDDM local VRAM reservation"
+            );
+        }
+        Err(err) => {
+            st.refusals += 1;
+            tracing::warn!(
+                refusal = st.refusals,
+                max_refusals = VRAM_RESERVE_MAX_REFUSALS,
+                asked_mib = target >> 20,
+                available_mib = info.AvailableForReservation >> 20,
+                budget_mib = info.Budget >> 20,
+                error = %err,
+                "PC renderer: WDDM refused local VRAM reservation"
+            );
+            if st.refusals >= VRAM_RESERVE_MAX_REFUSALS {
+                tracing::warn!(
+                    "PC renderer: stopping WDDM local VRAM reservation after {} consecutive refusals",
+                    VRAM_RESERVE_MAX_REFUSALS
+                );
+                st.stopped = true;
+            }
+        }
+    }
 }
 
 /// Makes something that takes memory of the card's. If there is none to be had, `give` gives back what nobody uses, all others give back theirs in the
@@ -596,18 +748,24 @@ fn state(gone: Option<windows::core::Error>, memory: impl FnOnce() -> Option<[u6
     memory().map_or("the card does not say what memory it has".into(), |[used, room]| format!("the card's device is there and has {} of {} MiB", used >> 20, room >> 20))
 }
 
-/// What this process has of one kind of memory, and what Windows gives it.
-fn memory_of(kind: DXGI_MEMORY_SEGMENT_GROUP) -> Option<[u64; 2]> {
+fn adapter3() -> Option<&'static IDXGIAdapter3> {
     static ADAPTER: OnceLock<Option<IDXGIAdapter3>> = OnceLock::new();
     let device = &get()?.device;
     // SAFETY: plain creations and questions.
-    let adapter = ADAPTER.get_or_init(|| unsafe {
-        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
-        factory.EnumAdapterByLuid(device.GetAdapterLuid()).ok()
-    });
+    ADAPTER
+        .get_or_init(|| unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+            factory.EnumAdapterByLuid(device.GetAdapterLuid()).ok()
+        })
+        .as_ref()
+}
+
+/// What this process has of one kind of memory, and what Windows gives it.
+fn memory_of(kind: DXGI_MEMORY_SEGMENT_GROUP) -> Option<[u64; 2]> {
+    let adapter = adapter3()?;
     let mut said = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
     // SAFETY: as above.
-    unsafe { adapter.as_ref()?.QueryVideoMemoryInfo(0, kind, &mut said) }.ok()?;
+    unsafe { adapter.QueryVideoMemoryInfo(0, kind, &mut said) }.ok()?;
     Some([said.CurrentUsage, said.Budget])
 }
 
@@ -1012,6 +1170,32 @@ mod tests {
 
         assert!(!super::super::frames::is_strained_for(33_400, 33_333));
         assert!(super::super::frames::is_strained_for(36_000, 33_333));
+    }
+
+    #[test]
+    fn wddm_vram_reservation_target_hysteresis_and_gate() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        // Enabled on < 10 GiB cards (6 GB RTX 3060 = 5994 MiB), disabled on >= 10 GiB or when off.
+        assert!(vram_reserve_enabled(true, 5994 * MIB));
+        assert!(vram_reserve_enabled(true, 8 * GIB));
+        assert!(!vram_reserve_enabled(true, 10 * GIB));
+        assert!(!vram_reserve_enabled(true, 12 * GIB));
+        assert!(!vram_reserve_enabled(true, 0));
+        assert!(!vram_reserve_enabled(false, 5994 * MIB));
+
+        // Clamps to min(system_budget, available_for_reservation - 16 MiB).
+        assert_eq!(vram_reserve_target(5226 * MIB, 5400 * MIB), 5226 * MIB);
+        assert_eq!(vram_reserve_target(5226 * MIB, 4800 * MIB), 4800 * MIB - VRAM_RESERVE_SAFETY_MARGIN);
+        assert_eq!(vram_reserve_target(5226 * MIB, 12 * MIB), 12 * MIB);
+
+        // First call updates; < 32 MiB jitter does not; >= 32 MiB or WDDM drop does.
+        assert!(!vram_reserve_should_update(None, 0, 0, 0));
+        assert!(vram_reserve_should_update(None, 0, 5400 * MIB, 5226 * MIB));
+        assert!(!vram_reserve_should_update(Some(5226 * MIB), 5226 * MIB, 5400 * MIB, 5210 * MIB));
+        assert!(vram_reserve_should_update(Some(5226 * MIB), 5226 * MIB, 5400 * MIB, 5258 * MIB));
+        assert!(vram_reserve_should_update(Some(5226 * MIB), 5194 * MIB, 5400 * MIB, 5226 * MIB));
+        assert!(vram_reserve_should_update(Some(5226 * MIB), 5226 * MIB, 5200 * MIB, 5184 * MIB));
     }
 
     #[test]
