@@ -510,6 +510,7 @@ impl Recorder {
         }
         self.release_for_write(Some(&list));
         self.tracker.emit_transfer(&list);
+        r.space.mark_gpu_written(to, len);
         while len != 0 {
             let place = |a: u64| r.space.place_of_any(a).ok_or_else(|| "bytes outside the title's space".to_owned());
             let ((a, a_at), (b, b_at)) = (place(to)?, place(from)?);
@@ -540,6 +541,7 @@ impl Recorder {
         let to = |resource: &ID3D12Resource, at| Spot { resource, rows: Some(D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: at, Footprint: footprint }), part: 0 }.api();
         let from = Spot { resource: &t.resource, rows: None, part };
         r.buffers.invalidate(address, bytes);
+        r.space.mark_gpu_written(address, bytes);
         let by_the_shelf = late.and_then(|late| Some((late, r.shelf.take(&r.device, bytes)?)));
         if let Some((late, (room, shelf, there))) = by_the_shelf {
             let (mut rows, mut row) = (0, 0);
@@ -858,6 +860,7 @@ impl Recorder {
             std::ptr::copy_nonoverlapping(get::<*const u8>(from + end::OBJECT), (m.cpu + at as usize) as *mut u8, len as usize);
             self.reach("an update", address, len);
             r.buffers.invalidate(address, len);
+            r.space.mark_gpu_written(address, len);
             if let Some(touch) = self.touch() {
                 touch.bytes(r.space.va(address), len, true);
             }

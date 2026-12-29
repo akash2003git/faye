@@ -1029,8 +1029,12 @@ impl Buffers {
     /// the window, including bytes after an arena allocation.
     #[inline]
     pub(super) fn root_uav(&self, address: u64) {
-        if address != 0 && self.has_shadows() {
-            self.invalidate(address, self.space.room(address));
+        if address != 0 {
+            let room = self.space.room(address);
+            self.space.mark_gpu_written(address, room.min(super::space::GRANULE * 16).max(super::space::GRANULE));
+            if self.has_shadows() {
+                self.invalidate(address, room);
+            }
         }
     }
 

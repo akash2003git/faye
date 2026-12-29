@@ -2662,6 +2662,7 @@ impl Recorder {
     pub(super) fn answers_at(&mut self, address: u64, len: u64) {
         // Both ResolveQueryData and compacted-size copies write Space directly.
         self.r.buffers.invalidate(address, len);
+        self.r.space.mark_gpu_written(address, len.max(1));
         let va = self.r.space.va(address);
         if let Some(touch) = self.touch().filter(|_| address != 0) {
             touch.asks = true;

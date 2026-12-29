@@ -1272,6 +1272,7 @@ impl Views {
         let guard = if v.unordered && count != 0 {
             let address = v.address;
             let len = u64::from(count) * element;
+            self.space.mark_gpu_written(address, len);
             if self.guards.is_none() {
                 self.space.unordered_view(address, len);
                 None
