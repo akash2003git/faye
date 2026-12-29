@@ -13,75 +13,72 @@
 
 ## 1. Phase-by-Phase Progression Table
 
-| Phase / Milestone | Commit(s) | Fidelity & Mode | Build & Unit Test Receipts | Live Frames | Avg / Med / 1% Low FPS | `>5.23 GiB` / `>5.85 GiB` FPS | Present p99 | CPU Rec | Strayed / Evicted | Honest Engineering Outcome |
-| :--- | :--- | :--- | :--- | ---: | :--- | :--- | ---: | ---: | ---: | :--- |
-| **Ref: Tequila v0.8.2 Stock** *(prior log)* | `dc9231d5` *(upstream)* | `720p Quality K · Full · 100% · RT ON` | Upstream binary | — | ~28–30 pre-cliff → **14.4 FPS** post-cliff | Evicted at 5.63 GiB | — | `4.4 ms` light | **576 MiB** WDDM evict | **REFERENCE ANCHOR** — Best CPU/shader/visual base, but `LARP_PC_VRAM_6GB_OPT` overshoots `5,226 MiB` DXGI budget and triggers WDDM eviction cliff. |
-| **Scaffold (`v0.1.0`)** | `44ad212` | Native + CLI only (Tauri/Node/Linux stripped) | 3,199 files copied cleanly from Tequila v0.8.2 | — | — | — | — | — | — | **BASE LOCKED** — Clean Git history on `main` + `SPEC.md` parity contract. |
-| **Phase 0 (Baseline & CLI)** | `77a5890`, `2b97181` | `720p Quality K · Full · 100% · RT ON` | Native `3m54s`, CLI `5m24s` (cold thin LTO, `tigerlake`); **892/892** non-`tequila-pc` tests PASS; ~60 GPU tests failed on Intel UHD iGPU #0 | — | — | — | — | — | — | **CONDITIONAL PASS (4 audit bugs caught)** — Caught `LARP_UPSCALER_SCALE` string bug, phantom env vars, bundled DLL overwrite trap, and Optimus iGPU #0 test selection. |
-| **Phase 0b (CLI & RTX 3060 Test Fixes)** | `0189d66`, `b90a469` | `720p Quality K · Full · 100% · RT ON` | Unbundled dev CLI (`66.38 MiB`); `testgpu.rs` flipped GPU tests to RTX 3060 (`TEQUILA_D3D_DEBUG=1`, **0 complaints**) | — | — | — | — | — | — | **VERIFIED PASS** — All 4 Phase 0 bugs closed cleanly; timestamped `%LOCALAPPDATA%\faye\logs\` archiving + Series S parity guards live. |
-| **Phase 1 (6 GB VRAM Survival)** | `c8874c5` → `f068c7b` *(7 atomic commits)* | `720p Quality K · Full · 100% · RT ON` | `build-faye.ps1 -Lto thin -Stage`: `5m54s` (`native 3m50s`, CLI `2m04s`); **892/892** non-`tequila-pc` + **200/200** RTX 3060 `tequila-pc` tests + **14/14** kill-switch parity + **6/6** independent Architect RTX 3060 `TEQUILA_D3D_DEBUG=1` tests (**0 complaints**) | *Ready for live Session #1* | *Pending live run* | *Pending live run* | *Pending* | *Pending* | *Target: 0 MiB* | **VERIFIED PASS (2 minor hardening items queued for Phase 1b)** — Full Prosecco-Gated 5-tier residency + physical-VRAM `SpillGuard` + `gone` heap recycling + `1904 MiB` `SECOND` + `16/8 MiB` file heaps + atomic zombie reaper + AMER WDDM reservation + unified Darner boot-orphan RT demotion. Ready for first live gameplay run or Phase 2. |
-| **Phase 2 (Zero-Loss GPU/CPU/Pacing)** | *Approved* | `720p Quality K · Full · 100% · RT ON` | *Pending* | *Planned* | *Target: 30.0 lock* | *Planned* | *Target: <=33.3 ms* | *Planned* | *Target: 0 MiB* | *Approved: 2 Phase 1b hardening fixes + J-BOX `sandwich/hand_over` + AMER `hiwait`/`corepolicy`/`menucap` (deduplicated against Tequila v0.8.2).* |
-| **Phase 3 (Series S+ Visuals & REBLUR)** | *Pending* | `720p Quality K · Full · 100% · REBLUR` | *Pending* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned* | *Target: 0 MiB* | *Planned: Prosecco-Gated `BEER + REBLUR` (NRD v4.18.0) + Darner `hair_shadow` / `strands` + benchmarked `gi_steady` toggle.* |
-| **Phase 4 (Faye Branding & Polish)** | *Pending* | `720p Quality K · Full · 100% · REBLUR` | *Pending* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned* | *Target: 0 MiB* | *Planned: FAYE overlay branding (purple/amber) + SpillGuard/DXGI telemetry line.* |
+| Phase / Milestone | Commit(s) | Fidelity & Mode | Build & Test Receipts | Live Frames | Avg / Med FPS | `<5.23G` / `5.23–5.85G` / `>5.85G` FPS | Present p99 | CPU Rec | Longs / 10kf | Strayed / Evicted | Honest Engineering Outcome |
+| :--- | :--- | :--- | :--- | ---: | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| **Ref: Tequila v0.8.2 Stock** *(prior log)* | `dc9231d5` *(upstream)* | `720p Quality M/INT8 · Full · 100% · RT ON` | Upstream binary | 29,708 *(~24m)* | 23–28 → **14.4** late | Collapsed at 5.63G | — | `4.4 ms` light | — | **448–576 MiB** | **REFERENCE ANCHOR** — `LARP_PC_VRAM_6GB_OPT` inflated budget to `5,632 MiB`, triggering severe WDDM eviction cliff (`14.4–16.8 FPS`). |
+| **Scaffold (`v0.1.0`)** | `44ad212` | Native + CLI only (Tauri/Node/Linux stripped) | 3,199 files copied cleanly from Tequila v0.8.2 | — | — | — | — | — | — | — | **BASE LOCKED** — Clean Git history on `main` + `SPEC.md` parity contract. |
+| **Phase 0 + 0b (CLI & Test Harness)** | `77a5890` → `b90a469` | `720p Quality K · Full · 100% · RT ON` | Native `3m54s`, unbundled CLI `66.38 MiB`; **892/892** workspace; RTX 3060 `testgpu` green | — | — | — | — | — | — | — | **VERIFIED PASS** — Caught & fixed 4 Phase 0 bugs (`LARP_UPSCALER_SCALE` float, phantom env vars, unbundled dev CLI, Optimus iGPU test trap). |
+| **Phase 1 — Session #1 (Live Baseline)** | `c8874c5` → `f068c7b` | **`720p RAGE TAAU` *(DLSS DLL missing!)* · Full · 100% · RT ON** *(explosive police combat, `6,950` avg / `10,885` max draws)* | **200/200** RTX 3060 tests + **14/14** kill-switch + **6/6** Architect `D3D_DEBUG=1` (**0 complaints**) | **12,989** *(15,628 total, 0 crashes, ~11.1m gp)* | **20.47 / 18.60** *(Light: `27.01`, Normal: `22.03`, Heavy: `19.50`, Extreme: `17.52`)* | **`28.40` / `20.82` / `18.04`** | `122.1 ms` avg (`76.0 ms` med) | `20.5–23.5 ms` med | `74.7` *(97 longs)* | `383–479 MiB` *(VRAM `5,856` avg / `6,295` max)* | **HUGE DIAGNOSTIC DISCOVERY (3 Root Causes Exposed)** — Zero crashes & `28.40 FPS` `<5.23G` (`6.5k` draws!), BUT exposed: (1) missing `dist\faye\dlss\nvngx_dlss.dll` (`0xbad00004`) forced blurry console TAAU + `+0.000` mip bias, (2) `limit::ordinary_has` (`OTHERS=2 GiB` physical) refused **2,262/2,262** `space` spills (`0 MiB` spilled -> `space` bloated to `2,066 MiB` local VRAM!), (3) `3,836` PSOs evicted & reloaded (`46.0 s` stutter, up to `839 ms` stall). |
+| **Phase 1b + Phase 2** | *Approved* | `720p Quality K (real DLSS!) · Full · 100% · RT ON` | *Pending* | *Planned* | *Target: ~28–30* | *Target: <5.23G steady* | *Target: <=40 ms* | *Planned* | *Target: <15* | *Target: <100 MiB* | *Fixes all 3 Session #1 bottlenecks (stage DLSS DLLs, fix 16 GB RAM `space` spill floor, floor PSO cache at 5120) + Phase 1b audit hardening + Phase 2 `hand_over`/`hiwait`/`corepolicy`/`menucap`.* |
+| **Phase 3 (Visuals & REBLUR)** | *Pending* | `720p Quality K · Full · 100% · REBLUR` | *Pending* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned: Prosecco-Gated `BEER + REBLUR` (NRD v4.18.0) + Darner `hair_shadow`/`strands`.* |
+| **Phase 4 (Faye Branding)** | *Pending* | `720p Quality K · Full · 100% · REBLUR` | *Pending* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned* | *Planned: FAYE purple/amber overlay branding + live SpillGuard/DXGI telemetry.* |
 
 ---
 
 ## 2. Honest Engineering Scorecard
 
 ### Verified Wins
-- **Zero-GUI Native + CLI Scaffold (`44ad212`):** Stripped Tauri v2, WebView2, Node.js/pnpm, Linux packaging, and Discord RPC cleanly while retaining full `render.pack` generation (`apps/larp --features native-pack`) and `native/` runtime.
-- **Native Tiger Lake-H Toolchain & Unbundled Dev Loop (`2b97181`, `0189d66`):** `rustc 1.98.1` compiles natively with `-C target-cpu=tigerlake` + Windows SDK `10.0.26100.0` `dxc.exe` + SHA-256-pinned Agility SDK `1.620.2`. Dev CLI builds unbundled (`66.38 MiB`) so `-SkipCli -Stage` native rebuilds take effect immediately in `dist\faye\`.
-- **Live RTX 3060 `TEQUILA_D3D_DEBUG=1` Hardware Test Harness (`b90a469`):** Fixed Optimus adapter #0 trap via `IDXGIFactory6::EnumAdapterByGpuPreference(HIGH_PERFORMANCE)`; **200/200** RTX 3060 `tequila-pc` tests + **14/14** kill-switch parity tests + **892/892** workspace tests pass with **`0` D3D12 Debug Layer complaints**.
-- **Complete Phase 1 6 GB VRAM Survival Stack (`c8874c5` → `f068c7b`):**
-  - **5-tier WDDM residency hierarchy** (`MAXIMUM` BVH/arena, `HIGH` committed RT/DS & active `space` heaps, `NORMAL` placed/DLSS, `LOW` streamed `files_card` heaps, `MINIMUM` cold & boot-orphan RT/DS).
-  - **Closed-loop physical-VRAM `SpillGuard`** (`base = 5,994 MiB`, `KEPT_SHORT = 1.5 s`, frame-time EMA strain detection, non-blocking `try_lock()` multi-pool trim across `files_card` + `space`, cleanly reconciled with `limit::six_for()` so `SIX_ROOM` never fights `SpillGuard`).
-  - **AMER WDDM Local VRAM Reservation (`FAYE_VRAM_RESERVE`):** `SetVideoMemoryReservation` with `16 MiB` safety margin, `32 MiB` hysteresis, 1 s poll (`< 10 GiB` cards).
-  - **Zero-churn Heap Recycling & Low-VA Headroom:** `space.rs` preserves Tequila v0.8.2's `1 MiB` dealt heaps + `Reaper` + `Placement` while recycling fence-retired `gone` heaps in-place (30/burst recycled in tests, `0` `CreateHeap` calls) and expanding `SECOND` to `1,904 MiB`; `files_card.rs` recycles graves before `fill()`, drops to `16 MiB` over-budget heaps (optional `8 MiB` via `FAYE_TEXTURE_HEAP_MB`), and avoids `CreateHeap` on `Move::Fragment`.
-  - **Zero-Lock Atomic Zombie View Reaper (`views.rs`):** Matches `empty_slots_of`'s exact lock order (`places.making` -> `keeps` shard -> drop -> `turn`/`null` -> `tell_borrowers` outside lock), ~1 ns idle fast path.
-  - **Unified Cold + Boot-Orphan RT Demotion (`textures.rs`):** Unified Prosecco-Gated's `600f`/`300f` over-budget cold RT/DS demotion and Darner's `1200f` duplicate boot RT demotion onto one `residency_low` + `2x` repromote hysteresis state machine (zero double-demotion).
+- **Zero-GUI Native + CLI Scaffold (`44ad212`) & Unbundled Tiger Lake-H Dev Loop (`0189d66`):** Zero Tauri/WebView2/Node overhead; fast `-SkipCli -Stage` native iteration.
+- **Live RTX 3060 `TEQUILA_D3D_DEBUG=1` Hardware Test Harness (`b90a469`):** **200/200** RTX 3060 `tequila-pc` + **14/14** kill-switch + **892/892** workspace + **6/6** independent Architect GPU tests pass with **`0` D3D12 Debug Layer complaints**.
+- **Phase 1 Session #1 Stability & Below-Budget Speed (`f068c7b`, `faye-20261229-134542-native.log`):**
+  - **15,628 total frames (`12,989` gameplay frames, `0` crashes, `0` panics)** through extreme explosive police combat (`6,950` avg / `10,885` max draws/frame).
+  - **When VRAM stayed `< 5,226 MiB` (even at `6,539` avg draws!), Faye held `28.40 FPS` (`47.3 ms` p99)** — proving the RTX 3060 GPU has the raw throughput once VRAM stays inside budget!
+  - **CPU recording stayed `20.5–23.5 ms` median** (plenty of headroom under `33.33 ms`), **driver background threads = `0.0 ms/s`**, `FAYE_VRAM_RESERVE` engaged cleanly (`2,725 / 2,741 MiB`), and `files_card` held **93.5% density** (`872 MiB` total, `57 MiB` free).
 
 ### Caught & Fixed / Queued During Verification (Honest Audit Trail)
-- **Phase 0 Bugs P0-1 through P0-4 — ALL FIXED in `0189d66` & `b90a469`:**
-  - `LARP_UPSCALER_SCALE` fixed to numeric `'0.6667'` / `'0.58'`; phantom `LARP_DLSS_INT8` / `LARP_SHADER_CACHE_MAX_MB` removed; `nvprofile` subcommand + timestamped `%LOCALAPPDATA%\faye\logs\` archiving + Series S parity guards added; unbundled dev CLI (`-BundleNative:$false` in `thin` LTO); Optimus `testgpu.rs` switched to RTX 3060.
-- **Phase 1 Minor Hardening Items Caught in Architect Audit (Non-blocking, queued for Phase 1b at start of Phase 2):**
-  - **Item P1-A (`render/card.rs:533`):** `vram_reserve_tick()` checks `physical_vram_bytes()` inside `if !st.logged_init` and sets `st.stopped = true` if `0`. If `look()` were ever called before `CARD` init, reservation would stop permanently. *(2-line fix: `if dedicated == 0 { return; }` before setting `logged_init`/`stopped`.)*
-  - **Item P1-B (`render/textures.rs:2240`):** `demote_stale_boot_rtds` reconstructs console VAs from `self.targets`, which overwrites the previous object on exact-same-address reuse (`made_at`), so exact-same-VA overwrites get `at = 0` and miss `over(l)` (duplicate frame-sized boot RTs still work via `picture(l)`). *(5-line fix: store `console_va: AtomicU64` directly on `Tex` in `made_at` / `of`.)*
+- **Phase 0 Bugs P0-1 through P0-4 — ALL FIXED in `0189d66` & `b90a469`.**
+- **Phase 1 Audit Hardening Items (`P1-A`, `P1-B`) — Queued for Phase 1b:**
+  - `P1-A` (`card.rs`): Guard `dedicated == 0` in `vram_reserve_tick()` before setting `logged_init`/`stopped`.
+  - `P1-B` (`textures.rs`): Store `console_va: AtomicU64` on `Tex` so `demote_stale_boot_rtds` catches exact-same-VA overwrites too.
+- **Session #1 Live Hardware Discoveries (`S1-1` through `S1-4`) — Queued for Phase 1b (Immediate High-Impact Fixes!):**
+  - **Bug S1-1 (Blurriness Root Cause — Missing `dlss\nvngx_dlss.dll`):** `dist\faye\dlss\` was never staged (`DLSS: not to be had (Some(bad00004))`), causing silent fallback to blurry console TAAU + `+0.000` sampler mip bias + `LARP_SHARPENING=off`. *(Fix: auto-stage `dlss\nvngx_dlss.dll` + `nvngx_dlssd.dll` in `build-faye.ps1 -Stage` and set default `LARP_SHARPENING=0.2` to match Tequila 0.8.2 RCAS crispness.)*
+  - **Bug S1-2 (VRAM Cliff Root Cause — `2,262` Failed `space` Spills on 16 GB RAM):** `limit::ordinary_has` required `ullAvailPhys >= 2 GiB` (`OTHERS = 2 << 30`). On a 16 GB RAM host with 66 GB pagefile, Windows Standby cache keeps `ullAvailPhys` around `1.2–1.9 GiB`, so `limit::room_for_tiles` rejected **all 2,262/2,262** spill attempts (`0 MiB` spilled!), forcing `space` to bloat to **`2,066 MiB` local VRAM (`2,398 MiB` peak)** and causing `383–479 MiB` WDDM eviction (`28.40 → 18–20 FPS`). *(Fix: `FAYE_SPILL_RAM_FLOOR_MB` lowering physical floor to `512 MiB` when `ullAvailPageFile >= 4 GiB` so `space::Placement` actually spills excess buffer tiles out of 6 GB VRAM!)*
+  - **Bug S1-3 (46.0 s PSO Reload Stutter — `3,836` Pipelines Evicted):** Under `VRAM Tight`, `pipelines.rs` evicted `3,836` live PSOs from the cache, causing `151–798 ms` reload freezes mid-combat (`46,012 ms` total wait). *(Fix: floor small-VRAM PSO retention at `5120` via `LARP_PC_RENDER_PIPELINES=5120` like Prosecco-Gated Wave D2.6.)*
+  - **Item S1-4 (Observability Gap):** Phase 1 counters (`space.recycled_heaps`, `textures.demoted_rtds`/`stale_boot_rtds`, `views.reaped_slots`) were tracked in atomics but not printed in the periodic `hooks.rs` telemetry lines. *(Fix: append them to periodic log lines so every future session proves exact counts.)*
 
 ### Reverted / Rejected Ideas
-- **Skipped duplicate J-BOX `steady_areas.rs` / `trim.rs` re-ports (`f068c7b`):** Verified Tequila v0.8.2 already carries byte-identical `steady_areas.rs` and newer `system/trim.rs`; wired clean `FAYE_STEADY_AREAS` / `FAYE_RAM_TRIM` kill-switches instead of duplicating code.
-- **Skipped duplicate `meshtrim.rs` / `tile_balance.rs` re-ports (Phase 2 pre-check):** Verified Tequila v0.8.2 already ships both files; Phase 2 will diff them against J-BOX/Darner rather than blind-copying.
+- **Skipped duplicate J-BOX `steady_areas.rs` / `trim.rs` and `meshtrim.rs` / `tile_balance.rs` re-ports:** Verified Tequila v0.8.2 already carries them; only diff-audited / kill-switch-wired.
 
 ---
 
-## 3. Detailed Phase Verification Receipts
+## 3. Detailed Phase & Session Receipts
 
-### Phase 0b & Phase 1 (`0189d66` → `f068c7b`) — Audited & Signed Off 2026-12-29
-- **Commits Verified (9 atomic commits, clean working tree):**
-  - `0189d66` `fix(scripts): fix upscaler scale, visual parity guards, logging, and unbundled dev CLI`
-  - `b90a469` `fix(test): prefer high-performance discrete GPU in testgpu for Optimus laptops`
-  - `c8874c5` `feat(render): add lock-free frame-time EMA, 5-tier WDDM residency, SpillGuard, and limit reconciliation`
-  - `28de942` `feat(render): add AMER WDDM local VRAM reservation (FAYE_VRAM_RESERVE)`
-  - `0bbf494` `feat(render): wire HIGH RT/DS residency, cold RT/DS + boot-orphan demotion, and retained_after_retire`
-  - `5f2c847` `feat(render): wire files_card LOW priority, 16/8 MiB over-budget heaps, grave recycling, and SpillGuard trim_empties`
-  - `bce75b6` `feat(render): port space.rs gone-heap recycling, 1904 MiB SECOND ladder, and SpillGuard trim_empties`
-  - `1b27c82` `feat(render): port zero-lock atomic zombie view reaper watch (LARP_REAP_ZOMBIE_VIEWS)`
-  - `f068c7b` `feat(system): wire FAYE_STEADY_AREAS, FAYE_RAM_TRIM, and Phase 1 defaults in faye.ps1`
-- **Independent Architect Re-Verification (RTX 3060 Laptop GPU, `TEQUILA_D3D_DEBUG=1`):**
-  - `scripts/faye.ps1 config` -> resolved `dist\faye\tequila.exe` (`TEQUILA-BUILD-ID:f068c7b7515a-20261229070502;`, `mimalloc: purge_delay=10 ms`, `game_dir` OK).
-  - `scripts/faye.ps1 play -DryRun` -> verified timestamped `%LOCALAPPDATA%\faye\logs\faye-YYYYMMDD-HHMMSS.log` and `--execute --console series-s`.
-  - `cargo test --locked -p tequila-pc --lib -- spill_guard_and_kept_short wddm_vram_reservation cold_rtds_and_stale_boot over_budget_heap_cap second_ladder_starts_at_1904 zombie_reaper_zero_lock` -> **6/6 PASS in 2.30s, 0 D3D12 Debug Layer complaints**.
-- **Staged Binaries (`dist\faye\`):**
-  - `tequila.exe` (`66.38 MiB`, unbundled), `native\tequila_native.dll` (`29.63 MiB`), `native\tequila-native.exe` (`0.32 MiB`), `D3D12\D3D12Core.dll` + `native\D3D12\D3D12Core.dll` (`4.65 MiB`, Agility SDK `1.620.2`).
+### Live Gameplay Session #1 — Faye Phase 1 (`f068c7b`, 2026-12-29)
+- **Log:** `C:\Users\Akash Tayade\AppData\Local\faye\logs\faye-20261229-134542-native.log` (`4,003` lines, `15,628` total frames, `12,989` gameplay frames across `133` 5-second windows, `0` crashes, `0` panics)
+- **Scenario:** City driving followed by prolonged heavy explosive police firefights (`avg 6,950 draws/frame`, `max 10,885 draws/frame`; 72.6% of frames in Heavy/Extreme `6k–10.8k` draw bands).
+- **Upscaler Actual:** **Fallback RAGE Console TAAU** (`0.667` scale, `+0.000` mip bias, `0xbad00004` missing `nvngx_dlss.dll`).
+- **FPS by VRAM Band (Smoking Gun Proof):**
+  - `< 5.23 GiB`: `710 f` (`5.5%`), **`28.40 FPS` avg**, `47.3 ms` p99 (`6,539` avg draws)
+  - `5.23–5.85 GiB`: `8,699 f` (`67.0%`), **`20.82 FPS` avg**, `140.5 ms` p99 (`6,839` avg draws)
+  - `> 5.85 GiB`: `3,580 f` (`27.6%`), **`18.04 FPS` avg**, `91.0 ms` p99 (`7,248` avg draws)
+- **VRAM Breakdown at Session End (`08:29:01Z`, `5,882 / 5,226 MiB` local, `399 MiB` WDDM evicted):**
+  - `space`: **`2,066 MiB`** local (`2,398 MiB` peak, **`0 MiB` spilled, `2,262` spill fallbacks!**)
+  - `textures`: `1,800 MiB` (`1,011` textures; `71` depth twins evicted freeing `75 MiB`)
+  - `files`: `872 MiB` (`27,953` textures, `57 MiB` free — 93.5% dense; `569 MiB` trimmed under pressure)
+  - `structures` (RT BVH): `352 MiB` (`270 MiB` mem + `164 MiB` triangles)
+  - `frames`: `120 MiB` local
+- **Phase 1 Systems Observed Live:** `FAYE_VRAM_RESERVE` locked `2,725 MiB` on boot; `SpillGuard` fired `8` times (freed `13 MiB` from `space`, `0 MiB` from `files_card` because `files_card` was already tight and `space`'s `2,066 MiB` was active/unspilled due to Bug S1-2).
+
+### Phase 0b & Phase 1 Code/Test Receipts (`0189d66` → `f068c7b`, 2026-12-29)
+- **9 atomic commits** verified clean; independent Architect RTX 3060 `TEQUILA_D3D_DEBUG=1` test run: **6/6 PASS in 2.30 s, 0 complaints** (on top of Dev's `892/892` workspace + `200/200` RTX 3060 + `14/14` kill-switch parity runs).
 
 ---
 
 ## 4. Safe Runtime Kill-Switches
 
-Every feature added in Faye exposes an independent environment-variable kill-switch for instant A/B testing and bisection:
-
 | Phase | Environment Variable | Default | Effect When Overridden | Module |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase 0** | `LARP_PC_VRAM_6GB_OPT` | `0` | `1` re-enables stock Tequila `5,632 MiB` budget inflation *(only active when `LARP_PC_SPILL_TRIM=0`)* | `render/limit.rs` |
+| **Phase 0** | `LARP_PC_VRAM_6GB_OPT` | `0` | `1` re-enables stock Tequila `5,632 MiB` budget inflation *(only when `LARP_PC_SPILL_TRIM=0`)* | `render/limit.rs` |
 | **Phase 0** | `LARP_PC_STATIC_ANISO` | `1` | `0` disables `16x` static program sampler anisotropy | `render/samplers.rs` |
 | **Phase 0** | `LARP_CSM_NO_HALFRES` | `1` | `0` allows stock engine half-res CSM sun shadow fallback | `engine/csm_tuning.rs` |
 | **Phase 0** | `LARP_RT_STEADY_OBJECTS` | `1` | `0` disables 15% RT reflection visibility hysteresis | `engine/steady_reflections.rs` |
