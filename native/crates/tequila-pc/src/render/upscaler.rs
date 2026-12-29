@@ -345,8 +345,10 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, ours, original) }.map_err(|e| format!("the engine: {what} at +{:#x}: {e}", f.rva))?;
     }
     tracing::info!("upscaler: {}", asked());
-    // SAFETY: by contract.
-    unsafe { super::rr::filters_off(base) };
+    if !super::beer_perf::requested() {
+        // SAFETY: by contract.
+        unsafe { super::rr::filters_off(base) };
+    }
     // (Without this a choice counts at the next start.)
     // SAFETY: by contract; the bytes are compared.
     match unsafe { larp_loader::detour(base + mode.reset_sizes.rva, mode.reset_sizes.entry, mode.reset_sizes.rip_relative, resetting as *const () as usize, &RESET) } {

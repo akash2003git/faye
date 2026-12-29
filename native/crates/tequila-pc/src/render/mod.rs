@@ -115,6 +115,7 @@ mod preload;
 mod prepare;
 pub(crate) mod refresh;
 pub(crate) mod programs;
+pub(crate) mod beer_perf;
 pub(crate) mod raw;
 mod raw_shadows;
 mod raw_title;

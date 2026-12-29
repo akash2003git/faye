@@ -134,6 +134,7 @@ impl Submission {
             }
             pair.sent = true;
             pair.holds.append(&mut open.holds);
+            pair.leases.append(&mut open.leases);
             true
         };
         if !prepare(first) {

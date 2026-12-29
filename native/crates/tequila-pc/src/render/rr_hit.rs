@@ -86,7 +86,7 @@ impl Recorder {
     /// # Safety
     /// As [`Recorder::dispatch`], right behind it.
     pub(super) unsafe fn keep_distance(&mut self, pipe: Pipe) {
-        if !wanted() || !super::rr::on() || !super::dlss::has_dlss() {
+        if !wanted() || !(super::rr::on() || super::raw::reblur::wanted()) || !super::dlss::has_dlss() {
             return;
         }
         let r = self.shared();

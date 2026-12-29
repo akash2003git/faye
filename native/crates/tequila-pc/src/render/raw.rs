@@ -36,6 +36,8 @@ use super::rr::{self, View};
 use super::textures::Tex;
 use super::upscaler::{self, Who};
 
+pub(super) mod reblur;
+
 // ---- Whether it is wanted ------------------------------------------------------------------------------------------------------------------------
 
 static ASKED: AtomicBool = AtomicBool::new(false);
@@ -709,7 +711,7 @@ const FRAME_BYTES: u32 = 0x194;
 const RAYS: Place = (1, 17);
 
 /// The passes that lay reflections over those before: of solid things, of water, and of glass.
-const RESOLVE: u64 = 0x4031_c6c0_5fa7_ec48;
+pub(super) const RESOLVE: u64 = 0x4031_c6c0_5fa7_ec48;
 const LAYERS: [u64; 2] = [0x441c_0b39_40dd_fa2d, 0x1069_ceb5_74bc_92ca];
 const SAMPLES: Place = (1, 6);
 const SURFACES: Place = (1, 12);
@@ -903,7 +905,11 @@ impl Recorder {
             match (compute, vertex, pixel) {
                 (Some(OPAQUE), ..) => self.remember_rays(pipe),
                 (Some(CULL), ..) => self.keep_words(),
-                (Some(RESOLVE), ..) => self.raw_solid(pipe, counted),
+                (Some(RESOLVE), ..) => self.raw_solid(pipe, counted).inspect(|()| {
+                    if reblur::wanted() {
+                        self.reblur(pipe, counted);
+                    }
+                }),
                 (Some(c), ..) if LAYERS.contains(&c) => self.raw_layer(pipe, counted),
                 (Some(BEHIND), ..) => self.keep_trace(pipe, TRACE),
                 (None, Some(v), Some(p)) if v == BEHIND_DRAWN.0 && BEHIND_DRAWN.1.contains(&p) => self.keep_trace(pipe, TRACE_DRAWN),
@@ -912,6 +918,26 @@ impl Recorder {
         };
         if let Err(why) = done {
             fails(Some(self.shared().space.frames()), &why);
+        }
+    }
+
+    /// Captures ray hit-distance and owner maps on `BEHIND` / `BEHIND_DRAWN` when `BEER Performance + REBLUR`
+    /// runs without full raw RR (`raw::goes() == false`), feeding real per-pixel hit distances to `V716_REBLUR`.
+    ///
+    /// # Safety
+    /// As [`Self::follow_raw`].
+    pub(super) unsafe fn follow_reblur_trace(&mut self, pipe: Pipe) {
+        let [compute, vertex, pixel] = self.hashes();
+        // SAFETY: the caller's.
+        let done = unsafe {
+            match (compute, vertex, pixel) {
+                (Some(BEHIND), ..) => self.keep_trace(pipe, TRACE),
+                (None, Some(v), Some(p)) if v == BEHIND_DRAWN.0 && BEHIND_DRAWN.1.contains(&p) => self.keep_trace(pipe, TRACE_DRAWN),
+                _ => return,
+            }
+        };
+        if let Err(why) = done {
+            tracing::debug!(why, "V716_REBLUR trace capture skipped");
         }
     }
 

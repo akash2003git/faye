@@ -263,6 +263,8 @@ struct Pair {
     ending: Option<Box<Split>>,
     /// Whatever else it needs until then ([`Open::holds`]).
     holds: Vec<super::shelf::Room>,
+    /// Fence-retiring leases ([`Open::leases`]).
+    leases: Vec<Arc<()>>,
     /// Overlap copies and views are borrowed by D3D12 until this list's landing.
     twins: Vec<Arc<overlap::Twin>>,
     textures: Vec<Arc<super::textures::Tex>>,
@@ -274,6 +276,7 @@ struct Pair {
 struct Left {
     endings: Vec<Box<Split>>,
     holds: Vec<super::shelf::Room>,
+    leases: Vec<Arc<()>>,
     twins: Vec<Arc<overlap::Twin>>,
     textures: Vec<Arc<super::textures::Tex>>,
 }
@@ -281,11 +284,12 @@ struct Left {
 impl Left {
     /// Takes all the pair has, if it has anything. (Only once the card is through with it, or it will not run.)
     fn take(&mut self, pair: &mut Pair) -> bool {
-        if pair.ending.is_none() && pair.holds.is_empty() && pair.twins.is_empty() && pair.textures.is_empty() {
+        if pair.ending.is_none() && pair.holds.is_empty() && pair.leases.is_empty() && pair.twins.is_empty() && pair.textures.is_empty() {
             return false;
         }
         self.endings.extend(pair.ending.take());
         self.holds.append(&mut pair.holds);
+        self.leases.append(&mut pair.leases);
         self.twins.append(&mut pair.twins);
         self.textures.append(&mut pair.textures);
         true
@@ -294,6 +298,7 @@ impl Left {
     fn clear(&mut self) {
         self.endings.clear();
         self.holds.clear();
+        self.leases.clear();
         self.twins.clear();
         self.textures.clear();
     }
@@ -305,7 +310,7 @@ type Touched = Vec<Box<overlap::Touch>>;
 
 thread_local! {
     /// The thread's own vectors for these, empty between two uses.
-    static LEFT: Cell<Left> = const { Cell::new(Left { endings: Vec::new(), holds: Vec::new(), twins: Vec::new(), textures: Vec::new() }) };
+    static LEFT: Cell<Left> = const { Cell::new(Left { endings: Vec::new(), holds: Vec::new(), leases: Vec::new(), twins: Vec::new(), textures: Vec::new() }) };
     static TOUCHED: Cell<Touched> = const { Cell::new(Vec::new()) };
 }
 
@@ -1358,6 +1363,7 @@ impl Submission {
         (pair.begun, pair.sent) = (false, false);
         pair.ending = None;
         pair.holds.clear();
+        pair.leases.clear();
         pair.twins.clear();
         pair.textures.clear();
         pair.since
@@ -1555,7 +1561,7 @@ impl Lists for Submission {
                 (p.begun, p.since) = (true, Instant::now());
                 p.list.clone()
             };
-            let open = Open { list, number, name: 0, marks: Vec::new(), crumbs: Vec::new(), behind: 0, leads: None, traces: false, touch: None, holds: Vec::new() };
+            let open = Open { list, number, name: 0, marks: Vec::new(), crumbs: Vec::new(), behind: 0, leads: None, traces: false, touch: None, holds: Vec::new(), leases: Vec::new() };
             super::trail::begins(&open, compute);
             return Ok(open);
         }
@@ -1568,14 +1574,14 @@ impl Lists for Submission {
         };
         let pair = Pair {
             allocator, list: list.clone(), kind, begun: true, sent: false, since: Instant::now(), ending: None,
-            holds: Vec::new(), twins: Vec::new(), textures: Vec::new(),
+            holds: Vec::new(), leases: Vec::new(), twins: Vec::new(), textures: Vec::new(),
         };
         let number = {
             let mut pairs = lock(&self.pairs);
             pairs.push(pair);
             pairs.len() - 1
         };
-        let open = Open { list, number, name: 0, marks: Vec::new(), crumbs: Vec::new(), behind: 0, leads: None, traces: false, touch: None, holds: Vec::new() };
+        let open = Open { list, number, name: 0, marks: Vec::new(), crumbs: Vec::new(), behind: 0, leads: None, traces: false, touch: None, holds: Vec::new(), leases: Vec::new() };
         super::trail::begins(&open, compute);
         Ok(open)
     }

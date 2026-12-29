@@ -30,6 +30,7 @@ const READ: u32 = D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0 as u32;
 const NUMBERS: u32 = D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0 as u32;
 const VERTICES: u32 = (D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0 | D3D12_BARRIER_ACCESS_INDEX_BUFFER.0) as u32;
 const COPIES: u32 = (D3D12_BARRIER_ACCESS_COPY_DEST.0 | D3D12_BARRIER_ACCESS_COPY_SOURCE.0) as u32;
+const COPY_DEST: u32 = D3D12_BARRIER_ACCESS_COPY_DEST.0 as u32;
 const NO_ACCESS: u32 = D3D12_BARRIER_ACCESS_NO_ACCESS.0 as u32;
 
 pub(super) fn home_scope() -> bool {
@@ -148,6 +149,13 @@ impl Wait {
 
     /// Behind a copy, for whatever comes.
     pub(crate) const COPIED: Wait = Wait { sync: [COPY, ALL], access: [COPIES, COMMON] };
+
+    /// Narrow barrier after an inline compute pass (such as NRD REBLUR / BEER): waits for compute/copy writes
+    /// before subsequent shaders, copies, or indirect dispatches without stalling unrelated RT/DS raster work.
+    pub(crate) const COMPUTE_DONE: Wait = Wait {
+        sync: [COMPUTE | COPY, SHADING | COPY | INDIRECT],
+        access: [WRITTEN | COPY_DEST, READ | WRITTEN | COPIES | NUMBERS],
+    };
 
     /// A barrier of the engine's. `None`: it waits for nothing, or nothing waits.
     pub(crate) fn of(sync: [u32; 2], access: [u32; 2]) -> Option<Wait> {

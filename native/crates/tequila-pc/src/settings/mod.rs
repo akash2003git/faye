@@ -1125,7 +1125,7 @@ fn counts(key: &'static str, chosen: Option<f64>, own: f64, output: Option<(u32,
     if key == "lens_flares_screen_res_div_exponent" {
         return held::lens_flares_held(chosen, own, output);
     }
-    crate::render::raw::holds(key).or_else(|| held::held(key, chosen, Some(own)))
+    crate::render::beer_perf::holds(key).or_else(|| crate::render::raw::holds(key)).or_else(|| held::held(key, chosen, Some(own)))
 }
 
 /// What the option for how far things are drawn makes of the engine's own value of a field; none: it does not concern this one.

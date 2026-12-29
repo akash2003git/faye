@@ -125,6 +125,8 @@ pub(crate) struct Open {
     pub(crate) touch: Option<Box<Touch>>,
     /// What the card needs until it is through with the list, and nobody after that.
     pub(crate) holds: Vec<super::shelf::Room>,
+    /// Fence-retiring leases for external/inline passes (e.g. NRD REBLUR descriptor slots).
+    pub(crate) leases: Vec<Arc<()>>,
 }
 
 /// Borrow the open list at the actual command, after any &mut Recorder work.
@@ -1641,6 +1643,87 @@ impl Recorder {
         self.tell();
     }
 
+    /// Records a compute/NRD pass directly onto the already-open Direct command list without closing/submitting
+    /// two extra lists and flushing unrelated tracked targets back to `Home`. Falls back cleanly to a standalone
+    /// list if no list is open, on compute queues, or when `LARP_REBLUR_INLINE=0`.
+    pub(super) unsafe fn inline_open(
+        &mut self,
+        reads: &[Arc<Tex>],
+        writes: &[Arc<Tex>],
+        kind: u64,
+        name: &'static str,
+        f: impl FnOnce(&mut Open) -> bool,
+    ) -> bool {
+        static INLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *INLINE.get_or_init(|| {
+            !std::env::var("LARP_REBLUR_INLINE")
+                .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+        });
+        if !on || self.compute_queue || self.open.is_none() {
+            self.end();
+            // SAFETY: caller's contract.
+            if !unsafe { self.begin() } {
+                return false;
+            }
+            for t in reads.iter().chain(writes.iter()) {
+                self.tracker.visit(t, Range::whole(t));
+            }
+            self.mark(kind, || name.into());
+            if let Some(touch) = self.touch() {
+                reads.iter().for_each(|t| touch.reads(t.id, By::Ours));
+                touch.writes.extend(writes.iter().map(|t| t.id));
+            }
+            self.release_for_write(None);
+            if let Some(list) = commands(&self.open, None) {
+                self.tracker.emit(list);
+            }
+            let ran = if let Some(open) = self.open.as_mut() { f(open) } else { false };
+            for t in reads.iter().chain(writes.iter()) {
+                self.tracker.after_visit(t, Range::whole(t));
+            }
+            self.tracker.memory();
+            self.worked = true;
+            self.end();
+            return ran;
+        }
+        for t in reads.iter().chain(writes.iter()) {
+            self.tracker.visit(t, Range::whole(t));
+        }
+        self.mark(kind, || name.into());
+        if let Some(touch) = self.touch() {
+            reads.iter().for_each(|t| touch.reads(t.id, By::Ours));
+            touch.writes.extend(writes.iter().map(|t| t.id));
+        }
+        self.release_for_write(None);
+        if let Some(list) = commands(&self.open, None) {
+            self.tracker.emit(list);
+        }
+        let heaps = self.shared().views.heaps();
+        let ran = {
+            let open = self.open.as_mut().expect("open checked above");
+            let ran = f(open);
+            // Restore our bindless descriptor heaps immediately after any external pass (NRD / Pass::run).
+            // SAFETY: open direct list; bindless heaps live for the renderer's lifetime.
+            unsafe { open.list.SetDescriptorHeaps(&heaps) };
+            ran
+        };
+        // Reset cached root/PSO/table bindings because `SetDescriptorHeaps` invalidates active root tables in D3D12.
+        self.reset_list_state();
+        self.tables.iter_mut().flatten().for_each(|t| t.dirty = true);
+        for t in reads.iter().chain(writes.iter()) {
+            self.tracker.after_visit(t, Range::whole(t));
+        }
+        if waits::exact() {
+            self.tracker.wait(Wait::COMPUTE_DONE);
+        } else {
+            self.tracker.memory();
+        }
+        if ran {
+            self.worked = true;
+        }
+        ran
+    }
+
     /// Records something of our own in a list by itself, with textures of ours at home for it. `false`: there is no list to be had.
     ///
     /// # Safety
@@ -2147,7 +2230,7 @@ impl Recorder {
             let indexed = matches!(work, Work::Indices { .. } | Work::Indirect { kind: 1, .. });
             self.tracker.shaders(true, !mesh && self.vertex_count != 0, indexed, matches!(work, Work::Indirect { .. }), &made.plan);
             self.tally.draws += 1;
-            if rr::on() {
+            if rr::on() || raw::reblur::wanted() {
                 self.tell_of_rays(Pipe::Graphics);
             }
             if role == Some(Role::MirrorColours) {
@@ -2155,6 +2238,8 @@ impl Recorder {
             }
             if raw::goes() {
                 self.follow_raw(Pipe::Graphics, None);
+            } else if super::beer_perf::active() && raw::reblur::wanted() && raw::reblur::hit_distance_on() {
+                self.follow_reblur_trace(Pipe::Graphics);
             }
         }
     }
@@ -2421,7 +2506,7 @@ impl Recorder {
             self.worked = true;
             self.tracker.shaders(false, false, false, indirect.is_some(), &made.plan);
             self.tally.dispatches += 1;
-            if rr::on() {
+            if rr::on() || raw::reblur::wanted() {
                 self.tell_of_rays(pipe);
             }
             if super::pt::is_active() {
@@ -2442,6 +2527,12 @@ impl Recorder {
             }
             if raw::goes() {
                 self.follow_raw(pipe, indirect);
+            } else if super::beer_perf::active() && raw::reblur::wanted() {
+                if self.hashes()[0] == Some(raw::RESOLVE) {
+                    self.reblur(pipe, indirect);
+                } else if raw::reblur::hit_distance_on() {
+                    self.follow_reblur_trace(pipe);
+                }
             }
             self.smooth(pipe);
         }

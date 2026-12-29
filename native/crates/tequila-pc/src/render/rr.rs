@@ -201,7 +201,7 @@ pub(super) fn offered(there: bool, why: &str) {
 
 /// The player wants it, whether or not it is to be had.
 pub(super) fn asked() -> bool {
-    ASKED.load(Relaxed)
+    !super::beer_perf::requested() && ASKED.load(Relaxed)
 }
 
 pub(super) fn is_offered() -> bool {
@@ -481,9 +481,9 @@ pub(super) struct View {
     /// From the world's axes to the camera's, and back.
     turned: Matrix,
     back: Matrix,
-    eye: [f32; 3],
+    pub(super) eye: [f32; 3],
     /// By how much the picture is moved.
-    jitter: [f32; 2],
+    pub(super) jitter: [f32; 2],
     /// From the camera to the picture, which is not moved here.
     pub(super) projection: Matrix,
 }
@@ -746,6 +746,10 @@ impl<T: Into<String>> From<T> for Missing {
     fn from(why: T) -> Missing {
         Missing { why: why.into(), since: None }
     }
+}
+
+pub(super) fn reblur_view(depth: u32, size: [u32; 2], now: u64) -> Option<View> {
+    held(&TOLD).cameras.iter().rev().find(|v| v.depth == depth && v.size == size && v.frame == now).map(|v| v.view)
 }
 
 fn camera(told: &Told, w: &Wanted, now: u64) -> Option<View> {

@@ -4,6 +4,7 @@
 //!
 //! From Tequila's `crates/larp-hle/src/rrtitle.rs`, after larp-more-better v0.8.1 (Beer, GPL-3.0-or-later).
 
+#[derive(Clone, Copy)]
 struct Site {
     what: &'static str,
     at: usize,
@@ -33,6 +34,58 @@ pub(super) enum Refused {
     AsItWas(String),
     /// Some of it is changed and does not go back: it must not be started.
     InPart(String),
+}
+
+// Pairs full-size reflection targets with no enlargement. Preserve original filters,
+// history and SSR policy. A mixed or previously patched title is invalid.
+const PERF: [usize; 4] = [0, 3, 4, 5];
+
+/// # Safety
+/// The title is readable at all seven original sites and has not started.
+pub(super) unsafe fn performance(base: usize) -> Result<(), Refused> {
+    // SAFETY: by contract.
+    unsafe { performance_with(base, &SITES, |at, has, gets| larp_loader::patch(at, has, gets).map_err(|e| e.to_string())) }
+}
+
+unsafe fn performance_with(base: usize, sites: &[Site; 7], patch: impl FnMut(usize, &[u8], &[u8]) -> Result<(), String>) -> Result<(), Refused> {
+    for s in sites {
+        // SAFETY: caller guarantees readable mapped image at all seven sites.
+        let bytes = unsafe { std::slice::from_raw_parts((base + s.at) as *const u8, s.has.len()) };
+        if bytes != s.has {
+            return Err(Refused::AsItWas(format!("Unexpected original state for {}", s.what)));
+        }
+    }
+    // SAFETY: by contract.
+    unsafe { change_with(base, &PERF.map(|index| sites[index]), patch) }
+}
+
+#[test]
+fn v715_performance_keeps_filters_history_and_ssr_and_rolls_back() {
+    let sites = std::array::from_fn(|at| Site { at, what: "fixture", has: &[1], gets: &[2] });
+    for fail in 0..=5 {
+        let mut memory = [1u8; 7];
+        if fail == 5 {
+            memory[2] = 2;
+        }
+        let original = memory;
+        let base = memory.as_mut_ptr() as usize;
+        let mut count = 0;
+        let result = unsafe {
+            performance_with(base, &sites, |address, _, gets| {
+                count += 1;
+                if count == fail {
+                    return Err("injected".into());
+                }
+                *(address as *mut u8) = gets[0];
+                Ok(())
+            })
+        };
+        assert_eq!(result.is_ok(), fail == 0);
+        assert_eq!(memory, if fail == 0 { [2, 1, 1, 2, 2, 2, 1] } else { original });
+        if fail == 5 {
+            assert_eq!(count, 0);
+        }
+    }
 }
 
 /// Changes all of [`SITES`], or none.
