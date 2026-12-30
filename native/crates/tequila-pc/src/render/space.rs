@@ -133,17 +133,29 @@ fn capacity() -> u64 {
 }
 
 /// Soft cap on individually dealt local VRAM heaps (`b.local`) under `Pressure::Small` (`FAYE_SPACE_LOCAL_CAP_MB`).
-/// On `<= 6.25 GiB` physical VRAM cards, defaults to `1408 MiB` with BEER/REBLUR active or `1536 MiB` otherwise;
-/// `0` disables the cap (uncapped).
+/// On `<= 6.25 GiB` physical VRAM cards, defaults to `1408 MiB` with BEER/REBLUR active or `1504 MiB` otherwise
+/// (`1536 - 32 MiB` offset for Wave 1's `32 MiB` RT `ib_cache`); `0` disables the cap (uncapped).
 fn local_cap_bytes(value: Option<&str>, physical: u64, reblur: bool) -> u64 {
     if let Some(mb) = value.and_then(|v| v.trim().parse::<u64>().ok()) {
         return mb.saturating_mul(1 << 20);
     }
     if physical != 0 && physical <= (6400 << 20) {
-        if reblur { 1408 << 20 } else { 1536 << 20 }
+        if reblur { 1408 << 20 } else { 1504 << 20 }
     } else {
         0
     }
+}
+
+/// `FAYE_STRAYED_UNDER_BUDGET_GUARD=0`: restore legacy behavior where any `strayed >= WORTH_A_WORD` zeroes `LocalRoom` even when `used < room`.
+fn strayed_under_budget_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("FAYE_STRAYED_UNDER_BUDGET_GUARD"))
+}
+
+fn local_room_sample(mem: Option<[u64; 2]>, strayed: u64, guard_under_budget: bool) -> Option<[u64; 2]> {
+    let [used, room] = mem?;
+    let evicted = strayed >= super::strayed::WORTH_A_WORD && (!guard_under_budget || used >= room);
+    (!evicted).then_some([used, room])
 }
 
 #[derive(Clone, Copy)]
@@ -2392,9 +2404,9 @@ impl Space {
 
     /// A frame ended: memory nobody has held for [`FRAMES`] of them is free for others.
     pub(crate) fn frame(&self) {
-        // (While Windows puts some of ours away, no more of it belongs on the card.)
+        // (While Windows puts some of ours away under budget pressure, no more of it belongs on the card.)
         self.local_room.look(Instant::now(), capacity(), self.bytes_on_card(), || {
-            card::memory_used().filter(|_| super::strayed::bytes() < super::strayed::WORTH_A_WORD)
+            local_room_sample(card::memory_used(), super::strayed::bytes(), strayed_under_budget_guard())
         });
         let now = self.frame.fetch_add(1, Relaxed) + 1;
         let mut b = self.lock();
@@ -4923,17 +4935,17 @@ mod tests {
     #[test]
     fn placement_honors_local_cap_and_compact_kill_switches() {
         let phys_6gb = 5_994 * MIB;
-        // Defaults on 6 GB card: 1536 MiB vanilla, 1408 MiB REBLUR; >6.25 GiB card uncapped (0).
-        assert_eq!(local_cap_bytes(None, phys_6gb, false), 1536 * MIB);
+        // Defaults on 6 GB card: 1504 MiB vanilla (-32 MiB offset for ib_cache), 1408 MiB REBLUR; >6.25 GiB card uncapped (0).
+        assert_eq!(local_cap_bytes(None, phys_6gb, false), 1504 * MIB);
         assert_eq!(local_cap_bytes(None, phys_6gb, true), 1408 * MIB);
         assert_eq!(local_cap_bytes(None, 8_192 * MIB, false), 0);
         // Explicit override & kill-switch (=0).
         assert_eq!(local_cap_bytes(Some("1664"), phys_6gb, true), 1664 * MIB);
         assert_eq!(local_cap_bytes(Some("0"), phys_6gb, true), 0);
 
-        let p_vanilla = Placement { spill: true, rr_reserve: true, rr_local: 1408 * MIB, local_cap: 1536 * MIB, guard_ahead: true };
-        assert!(!p_vanilla.beside(Pressure::Small, phys_6gb, 1535 * MIB, false));
-        assert!(p_vanilla.beside(Pressure::Small, phys_6gb, 1536 * MIB, false));
+        let p_vanilla = Placement { spill: true, rr_reserve: true, rr_local: 1408 * MIB, local_cap: 1504 * MIB, guard_ahead: true };
+        assert!(!p_vanilla.beside(Pressure::Small, phys_6gb, 1503 * MIB, false));
+        assert!(p_vanilla.beside(Pressure::Small, phys_6gb, 1504 * MIB, false));
         assert!(!p_vanilla.beside(Pressure::Normal, phys_6gb, 2000 * MIB, false));
 
         let p_reblur = Placement { local_cap: 1408 * MIB, ..p_vanilla };
@@ -4968,6 +4980,17 @@ mod tests {
         assert!(!LocalRoom::fits_for(4_900 * MIB, room, physical, true, 0));
         assert!(!LocalRoom::fits_for(4_900 * MIB, room, physical, false, 256));
         assert!(LocalRoom::fits_for(4_000 * MIB, room, physical, false, 256));
+    }
+
+    #[test]
+    fn local_room_sample_ignores_under_budget_startup_strayed_spike() {
+        let under = Some([735 * MIB, 5_226 * MIB]);
+        let over = Some([5_300 * MIB, 5_226 * MIB]);
+        assert_eq!(local_room_sample(under, 2_212 * MIB, true), under);
+        assert_eq!(local_room_sample(under, 2_212 * MIB, false), None);
+        assert_eq!(local_room_sample(over, 64 * MIB, true), None);
+        assert_eq!(local_room_sample(over, 0, true), over);
+        assert_eq!(local_room_sample(None, 0, true), None);
     }
 
     #[test]

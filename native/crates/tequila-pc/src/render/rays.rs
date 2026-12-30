@@ -1336,9 +1336,9 @@ impl Rays {
         text
     }
 
-    /// Bytes of memory the structures have, and the triangles kept beside them.
+    /// Bytes of memory the structures, triangle pool, and cached unpacked IBs hold.
     pub(super) fn bytes_there(&self) -> u64 {
-        self.structures.bytes().1 + self.pool.bytes().1
+        self.structures.bytes().1 + self.pool.bytes().1 + self.ib_cache.bytes().1
     }
 
     /// The counters in one line.
