@@ -527,6 +527,16 @@ fn defer_on_wine() -> bool {
     *DEFER.get_or_init(|| defer_views(std::env::var("LARP_PC_DEFER_VIEWS").ok().as_deref(), crate::panels::f1::base::rig::on_wine))
 }
 
+fn sweep_opt_word(value: Option<&str>) -> bool {
+    super::dlss_inputs::unless_off(value)
+}
+
+/// `LARP_PC_VIEWS_SWEEP_OPT=0`: [`Views::look_through`] locks a shard for every occupied slot again instead of grouping by shard.
+fn sweep_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| sweep_opt_word(std::env::var("LARP_PC_VIEWS_SWEEP_OPT").ok().as_deref()))
+}
+
 struct Visible {
     seen: Heap,
     samplers: Heap,
@@ -1668,6 +1678,16 @@ impl Views {
         }
     }
 
+    #[inline]
+    fn keep_matches(keep: Option<&Keep>, stood: usize) -> bool {
+        let is = |r: &ID3D12Resource| r.as_raw() as usize == stood;
+        match keep {
+            Some(Keep::Ours(t)) => is(&t.resource) || t.twins().is_some_and(|t| t.all().any(is)),
+            Some(Keep::File(t)) => is(t.resource()),
+            None => false,
+        }
+    }
+
     /// Whether the slot shows a texture that it does not keep alive.
     fn is_stale(&self, slot: u32) -> bool {
         let stands = || self.stands_in[slot as usize].load(Acquire);
@@ -1675,31 +1695,96 @@ impl Views {
             return false;
         }
         let shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
-        let is = |r: &ID3D12Resource| r.as_raw() as usize == stands();
-        !match shard.get(&slot) {
-            Some(Keep::Ours(t)) => is(&t.resource) || t.twins().is_some_and(|t| t.all().any(is)),
-            Some(Keep::File(t)) => is(t.resource()),
-            None => false,
+        let stood = stands();
+        stood != 0 && !Self::keep_matches(shard.get(&slot), stood)
+    }
+
+    fn evict_if_stale(&self, slot: u32) {
+        // (Whoever writes it has this, and may have been between the two.)
+        let _making = self.places.making(slot);
+        if self.is_stale(slot) {
+            if self.counts.stale.fetch_add(1, Relaxed) < 32 {
+                tracing::warn!("PC renderer: slot {slot} (of {}) showed a texture that it did not keep: {:?}", self.of(slot), self.shown(slot));
+            }
+            self.turn(slot, None);
+            self.null(slot, 4);
         }
     }
 
     /// Looks through some of the slots in each frame, through all in [`ROUND`]: one that shows a texture it does not keep would have the card read
     /// memory that is gone, and lose the device. It shows nothing instead, and the log hears of it.
     fn look_through(&self, now: u64) {
+        self.look_through_with(now, sweep_opt());
+    }
+
+    fn look_through_with(&self, now: u64, batched: bool) {
         let each = TITLE.div_ceil(ROUND);
         let first = (now % u64::from(ROUND)) as u32 * each;
-        for slot in first..(first + each).min(TITLE) {
-            if !self.is_stale(slot) {
-                continue;
-            }
-            // (Whoever writes it has this, and may have been between the two.)
-            let _making = self.places.making(slot);
-            if self.is_stale(slot) {
-                if self.counts.stale.fetch_add(1, Relaxed) < 32 {
-                    tracing::warn!("PC renderer: slot {slot} (of {}) showed a texture that it did not keep: {:?}", self.of(slot), self.shown(slot));
+        let end = (first + each).min(TITLE);
+        if first >= end {
+            return;
+        }
+        if !batched {
+            for slot in first..end {
+                if self.is_stale(slot) {
+                    self.evict_if_stale(slot);
                 }
-                self.turn(slot, None);
-                self.null(slot, 4);
+            }
+            return;
+        }
+        thread_local! {
+            static SWEEP: std::cell::RefCell<(Vec<u32>, Vec<u32>, Vec<u32>)> = const {
+                std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new()))
+            };
+        }
+        let candidates = SWEEP.with_borrow_mut(|(nonzero, grouped, stale)| {
+            nonzero.clear();
+            let mut counts = [0usize; SHARDS];
+            for (i, atom) in self.stands_in[first as usize..end as usize].iter().enumerate() {
+                if atom.load(Acquire) != 0 {
+                    let slot = first + i as u32;
+                    nonzero.push(slot);
+                    counts[slot as usize % SHARDS] += 1;
+                }
+            }
+            if nonzero.is_empty() {
+                return None;
+            }
+            let mut offsets = [0usize; SHARDS + 1];
+            for s in 0..SHARDS {
+                offsets[s + 1] = offsets[s] + counts[s];
+            }
+            let mut write = offsets;
+            grouped.resize(nonzero.len(), 0);
+            for &slot in nonzero.iter() {
+                let s = slot as usize % SHARDS;
+                grouped[write[s]] = slot;
+                write[s] += 1;
+            }
+            stale.clear();
+            for s in 0..SHARDS {
+                let (from, to) = (offsets[s], offsets[s + 1]);
+                if from == to {
+                    continue;
+                }
+                let shard = self.keeps[s].lock().unwrap_or_else(|e| e.into_inner());
+                for &slot in &grouped[from..to] {
+                    let stood = self.stands_in[slot as usize].load(Acquire);
+                    if stood != 0 && !Self::keep_matches(shard.get(&slot), stood) {
+                        stale.push(slot);
+                    }
+                }
+            }
+            if stale.is_empty() {
+                None
+            } else {
+                stale.sort_unstable();
+                Some(stale.clone())
+            }
+        });
+        if let Some(found) = candidates {
+            for slot in found {
+                self.evict_if_stale(slot);
             }
         }
     }
@@ -5266,4 +5351,82 @@ fn pt_slot_meta_sets_typed_uint_element_stride_and_raw_bias() {
     assert_eq!(tex.kind(), PT_SLOT_KIND_TEX2D);
     assert_eq!(tex.raw_bias, 0);
     assert_eq!(tex.byte_length, 0);
+}
+
+#[cfg(test)]
+#[test]
+fn batched_look_through_matches_per_slot_stale_eviction_across_shards() {
+    assert!(sweep_opt_word(None));
+    for on in ["1", "on", "TRUE", "yes", "auto"] {
+        assert!(sweep_opt_word(Some(on)));
+    }
+    for off in ["0", "off", "FALSE", "no", " 0 "] {
+        assert!(!sweep_opt_word(Some(off)));
+    }
+
+    let Some(gpu) = crate::render::testgpu::Gpu::get() else { return };
+    if std::env::var("TEQUILA_D3D_DEBUG").as_deref() == Ok("1") {
+        gpu.device.cast::<ID3D12InfoQueue>().expect("D3D12 debug layer");
+    }
+    let run_case = |batched: bool| {
+        let space = Arc::new(Space::new(&gpu.device).expect("space"));
+        let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));
+        let tables = Arc::new(Mapped::new(&gpu.device, WORDS + 65536).expect("tables"));
+        let v = Views::new(&gpu.device, space, textures, tables, Files::new(&gpu.device).expect("books")).expect("views");
+        let shape_color = [3, 0, 0, 0, 64, 0, 64, 1 | 1 << 16, 28, 1, 0, 0, 1, 0];
+        let shape_depth = [3, 0, 0, 0, 64, 0, 64, 1 | 1 << 16, 118, 1, 0, 0, 6, 0];
+        let _t1 = v.textures.of(0x9100, &shape_color).expect("color 1");
+        let _t2 = v.textures.of(0x9101, &shape_color).expect("color 2");
+        let depth = v.textures.of(0x9102, &shape_depth).expect("depth");
+        v.textures.give_twins(&depth);
+
+        let each = TITLE.div_ceil(ROUND);
+        let live_slots = [17u32, 17 + SHARDS as u32, 42, each * 3 + 9];
+        let stale_unkept = [19u32, 19 + SHARDS as u32, 19 + 2 * SHARDS as u32, 88, each * 3 + 15];
+        let stale_mismatch = [33u32, 33 + SHARDS as u32];
+
+        for &slot in &live_slots {
+            v.own(slot, 0x9100, &shape_color, None, false);
+        }
+        let twin_slot = 55u32;
+        v.own(twin_slot, 0x9102, &shape_depth, Some(&[56, 4, 0, 0, 0, 0, 0, 0, 0, 0]), true);
+        assert!(!v.is_stale(twin_slot));
+
+        for &slot in &stale_unkept {
+            v.own(slot, 0x9100, &shape_color, None, false);
+            v.turn(slot, None);
+            assert!(v.is_stale(slot));
+        }
+        for &slot in &stale_mismatch {
+            v.own(slot, 0x9101, &shape_color, None, false);
+            v.stands_in[slot as usize].store(0xdead_beef, Release);
+            assert!(v.is_stale(slot));
+        }
+
+        v.look_through_with(0, batched);
+        let after_round0 = (
+            v.counts.stale.load(Relaxed),
+            live_slots.map(|s| v.stands_in[s as usize].load(Acquire) != 0),
+            v.stands_in[twin_slot as usize].load(Acquire) != 0,
+            stale_unkept.map(|s| v.stands_in[s as usize].load(Acquire) != 0),
+            stale_mismatch.map(|s| v.stands_in[s as usize].load(Acquire) != 0),
+        );
+        v.look_through_with(3, batched);
+        let after_round3 = (
+            v.counts.stale.load(Relaxed),
+            live_slots.map(|s| v.stands_in[s as usize].load(Acquire) != 0),
+            v.stands_in[twin_slot as usize].load(Acquire) != 0,
+            stale_unkept.map(|s| v.stands_in[s as usize].load(Acquire) != 0),
+            stale_mismatch.map(|s| v.stands_in[s as usize].load(Acquire) != 0),
+        );
+        (after_round0, after_round3)
+    };
+
+    let per_slot = run_case(false);
+    let batched = run_case(true);
+    assert_eq!(batched, per_slot);
+    assert_eq!(batched.0, (6, [true; 4], true, [false, false, false, false, true], [false, false]));
+    assert_eq!(batched.1, (7, [true; 4], true, [false; 5], [false, false]));
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
 }
