@@ -356,7 +356,7 @@ function Invoke-FayeHealthCheck([string]$BaseDir, [string]$GameDir) {
     [void]$checks.Add([pscustomobject]@{ Name = 'Optional Runtimes'; Status = 'OPT'; Required = $false; Detail = ($optParts -join ' · '); Fix = 'Optional — install from the Runtimes tab only if you use REBLUR, RR, FSR, or Streamline.' })
 
     # 8. Xbox v1.0.2.1 Game Folder
-    $gameOk = $GameDir -and (Test-Path -LiteralPath (Join-Path $GameDir 'game_scarlett_master.exe') -PathType Leaf)
+    $gameOk = $GameDir -and (Test-Path -LiteralPath (Join-Path $GameDir 'game_scarlett_master.exe') -PathType Leaf -ErrorAction SilentlyContinue)
     $gameStatus = if ($gameOk) { 'PASS' } else { 'FAIL' }
     $gameDetail = if ($gameOk) { "Found game_scarlett_master.exe in $GameDir" } elseif ($GameDir) { "game_scarlett_master.exe not found in $GameDir" } else { 'Game folder not configured yet' }
     $gameFix = if ($gameOk) { '' } else { 'Select your Xbox v1.0.2.1 folder on the Launch & Settings tab.' }
@@ -807,8 +807,6 @@ $compileXaml = @'
 
 $reader = [System.Xml.XmlNodeReader]::new([xml]$xaml)
 $window = [System.Windows.Markup.XamlReader]::Load($reader)
-$compileReader = [System.Xml.XmlNodeReader]::new([xml]$compileXaml)
-$compileDialog = [System.Windows.Markup.XamlReader]::Load($compileReader)
 
 $MainTabs            = $window.FindName('MainTabs')
 $TabLaunch           = $window.FindName('TabLaunch')
@@ -847,16 +845,6 @@ $BtnCopyHealth       = $window.FindName('BtnCopyHealth')
 $PnlHealth           = $window.FindName('PnlHealth')
 $TxtStatus           = $window.FindName('TxtStatus')
 
-$DlgCompileRoot      = $compileDialog.FindName('DlgCompile')
-if ($null -eq $DlgCompileRoot) { $DlgCompileRoot = $compileDialog }
-$TxtCompileStep      = $compileDialog.FindName('TxtCompileStep')
-$PbarCompile         = $compileDialog.FindName('PbarCompile')
-$TxtCompileCount     = $compileDialog.FindName('TxtCompileCount')
-$TxtCompileDoing     = $compileDialog.FindName('TxtCompileDoing')
-$TxtCompileLog       = $compileDialog.FindName('TxtCompileLog')
-$TxtCompileStatus    = $compileDialog.FindName('TxtCompileStatus')
-$BtnCompileCancel    = $compileDialog.FindName('BtnCompileCancel')
-
 $bc           = [System.Windows.Media.BrushConverter]::new()
 $brushOk      = $bc.ConvertFromString('#4ADE80')
 $brushWarn    = $bc.ConvertFromString('#FBBF24')
@@ -886,10 +874,59 @@ $script:CompileCancelKilled = $false
 $script:CompileStateSeen = $false
 
 $script:PlayProc = $null
-$script:PlayQueue = $null
-$script:PlayReaders = @()
 $script:PlayTimer = $null
-$script:PlayTail = New-Object System.Collections.ArrayList
+
+function New-FayeCompileDialog {
+    $compileReader = [System.Xml.XmlNodeReader]::new([xml]$script:compileXaml)
+    $dlg = [System.Windows.Markup.XamlReader]::Load($compileReader)
+    $script:CompileDialog = $dlg
+    $script:DlgCompileRoot = $dlg.FindName('DlgCompile')
+    if ($null -eq $script:DlgCompileRoot) { $script:DlgCompileRoot = $dlg }
+    $script:TxtCompileStep = $dlg.FindName('TxtCompileStep')
+    $script:PbarCompile = $dlg.FindName('PbarCompile')
+    $script:TxtCompileCount = $dlg.FindName('TxtCompileCount')
+    $script:TxtCompileDoing = $dlg.FindName('TxtCompileDoing')
+    $script:TxtCompileLog = $dlg.FindName('TxtCompileLog')
+    $script:TxtCompileStatus = $dlg.FindName('TxtCompileStatus')
+    $script:BtnCompileCancel = $dlg.FindName('BtnCompileCancel')
+
+    if ($script:BtnCompileCancel) {
+        $script:BtnCompileCancel.Add_Click({
+            if ($script:CompileFinished) {
+                $script:CompileDialog.Close()
+                return
+            }
+            if (-not $script:CompileRunning -or $script:CompileCancelRequested) { return }
+            $ans = [System.Windows.MessageBox]::Show(
+                "Cancel shader compilation?`n`nPartial progress is saved so you can resume later.",
+                'Faye v0.1.1 — Cancel Compilation',
+                [System.Windows.MessageBoxButton]::YesNo,
+                [System.Windows.MessageBoxImage]::Question
+            )
+            if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+                Request-FayeCompileCancel
+            }
+        })
+    }
+    $dlg.Add_Closing({
+        param($sender, $e)
+        if ($script:CompileRunning -and -not $script:CompileFinished) {
+            if (-not $script:CompileCancelRequested) {
+                $ans = [System.Windows.MessageBox]::Show(
+                    "Cancel shader compilation and close this window?`n`nPartial progress is saved so you can resume later.",
+                    'Faye v0.1.1 — Cancel Compilation',
+                    [System.Windows.MessageBoxButton]::YesNo,
+                    [System.Windows.MessageBoxImage]::Question
+                )
+                if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+                    Request-FayeCompileCancel
+                }
+            }
+            $e.Cancel = $true
+        }
+    })
+    return $script:CompileDialog
+}
 
 function Select-ComboByTag($Combo, [string]$TagValue) {
     for ($i = 0; $i -lt $Combo.Items.Count; $i++) {
@@ -1299,14 +1336,19 @@ function Get-ExtraEnvMap([string]$ExtraEnv) {
     return $map
 }
 
-function New-FayeProcessStartInfo([string]$FileName, [string[]]$ArgList, [hashtable]$EnvOverrides) {
+function New-FayeProcessStartInfo([string]$FileName, [string[]]$ArgList, [hashtable]$EnvOverrides, [switch]$NoRedirect) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $FileName
     $psi.Arguments = (Join-WinProcessArgs $ArgList)
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
+    if ($NoRedirect) {
+        $psi.RedirectStandardOutput = $false
+        $psi.RedirectStandardError = $false
+    } else {
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+    }
     $psi.RedirectStandardInput = $false
     $psi.WorkingDirectory = $RootDir
     if ($EnvOverrides) {
@@ -1529,6 +1571,7 @@ function Update-FayeCompileDialog {
 
 function Start-FayePrecompile {
     if ($script:CompileRunning) { return }
+    [void](New-FayeCompileDialog)
     $vals = Get-CurrentValues
     if (-not $vals.GameDir -or -not (Test-Path -LiteralPath (Join-Path $vals.GameDir 'game_scarlett_master.exe') -PathType Leaf)) {
         [System.Windows.MessageBox]::Show(
@@ -1610,6 +1653,18 @@ function Start-FayePrecompile {
 }
 
 function Start-FayePlay {
+    $runtimeBase = Resolve-RuntimeBase
+    $tequilaExe = Join-Path $runtimeBase 'tequila.exe'
+    if (-not (Test-Path -LiteralPath $tequilaExe -PathType Leaf)) {
+        [System.Windows.MessageBox]::Show(
+            "tequila.exe was not found in:`n`n$runtimeBase`n`nBuild or stage Faye first.",
+            'Faye v0.1.1 — Runtime Missing',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+        $TxtStatus.Text = "Launch aborted: tequila.exe not found in $runtimeBase."
+        return
+    }
     if ($script:PlayProc -and -not $script:PlayProc.HasExited) {
         [System.Windows.MessageBox]::Show(
             "Faye is already running. Close the game before launching again.",
@@ -1642,7 +1697,7 @@ function Start-FayePlay {
     )
     if ($vals.SteadyGI -eq '1') { $cliArgs += '-SteadyGI' }
     $envMap = Get-ExtraEnvMap $vals.ExtraEnv
-    $psi = New-FayeProcessStartInfo $psExe $cliArgs $envMap
+    $psi = New-FayeProcessStartInfo $psExe $cliArgs $envMap -NoRedirect
     try {
         $proc = [System.Diagnostics.Process]::Start($psi)
     } catch {
@@ -1658,53 +1713,30 @@ function Start-FayePlay {
 
     if ($script:PlayTimer) { try { $script:PlayTimer.Stop() } catch { } }
     if ($script:PlayProc) {
-        Stop-FayeReaders $script:PlayReaders
         try { $script:PlayProc.Dispose() } catch { }
     }
     $script:PlayProc = $proc
-    $script:PlayQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
-    $script:PlayTail = New-Object System.Collections.ArrayList
-    $script:PlayReaders = @(
-        (Start-FayeStreamReader $proc.StandardOutput $script:PlayQueue 2000),
-        (Start-FayeStreamReader $proc.StandardError $script:PlayQueue 2000)
-    )
 
     $timer = New-Object System.Windows.Threading.DispatcherTimer
     $timer.Interval = [TimeSpan]::FromMilliseconds(250)
     $timer.Add_Tick({
-        [void](Receive-FayeQueuedLines $script:PlayQueue $script:PlayTail 30)
         if ($script:PlayProc -and $script:PlayProc.HasExited) {
             if ($script:PlayTimer) {
                 try { $script:PlayTimer.Stop() } catch { }
                 $script:PlayTimer = $null
             }
-            foreach ($r in $script:PlayReaders) {
-                try {
-                    if ($r.Handle -and $r.Handle.AsyncWaitHandle) { [void]$r.Handle.AsyncWaitHandle.WaitOne(300) }
-                } catch { }
-            }
-            [void](Receive-FayeQueuedLines $script:PlayQueue $script:PlayTail 30)
             $code = 0
             try { $code = $script:PlayProc.ExitCode } catch { $code = 1 }
-            $tail = ''
-            if ($script:PlayTail.Count -gt 0) {
-                $tail = ($script:PlayTail -join "`r`n")
-            }
-            Stop-FayeReaders $script:PlayReaders
-            $script:PlayReaders = @()
             try { $script:PlayProc.Dispose() } catch { }
             $script:PlayProc = $null
-            $script:PlayQueue = $null
             if ($code -ne 0) {
-                $msg = "Faye exited with code $code."
-                if ($tail) { $msg += "`n`nLast output:`n$tail" }
                 [System.Windows.MessageBox]::Show(
-                    $msg,
+                    "Faye exited with code $code.`n`nClick Open Logs in the launcher to inspect the latest session log.",
                     'Faye v0.1.1 — Launch Error',
                     [System.Windows.MessageBoxButton]::OK,
                     [System.Windows.MessageBoxImage]::Error
                 ) | Out-Null
-                $TxtStatus.Text = "Faye exited with code $code — see error dialog / Open Logs."
+                $TxtStatus.Text = "Faye exited with code $code — click Open Logs for details."
             } else {
                 $TxtStatus.Text = 'Faye session ended (exit code 0).'
             }
@@ -1920,14 +1952,15 @@ if ($ValidateOnly) {
     )) {
         if ($null -eq $ctrl) { throw 'Missing expected WPF control in main launcher XAML.' }
     }
+    $dlgCompile = New-FayeCompileDialog
     foreach ($ctrl in @(
-        $DlgCompileRoot,
-        $TxtCompileStep, $PbarCompile, $TxtCompileCount, $TxtCompileDoing,
-        $TxtCompileLog, $TxtCompileStatus, $BtnCompileCancel
+        $script:DlgCompileRoot,
+        $script:TxtCompileStep, $script:PbarCompile, $script:TxtCompileCount, $script:TxtCompileDoing,
+        $script:TxtCompileLog, $script:TxtCompileStatus, $script:BtnCompileCancel
     )) {
         if ($null -eq $ctrl) { throw 'Missing expected WPF control in Shader Compilation Dialog XAML.' }
     }
-    try { $compileDialog.Close() } catch { }
+    try { $dlgCompile.Close() } catch { }
     $window.Close()
     Write-Host "Faye WPF Launcher ValidateOnly: OK (3 tabs, $($PnlRuntimes.Children.Count) runtimes, $($PnlHealth.Children.Count) health checks, shader dialog controls verified | $($TxtHardware.Text))" -ForegroundColor Green
     exit 0
@@ -2054,38 +2087,9 @@ $BtnCopyHealth.Add_Click({
     $TxtStatus.Text = 'Copied sanitized Health Check report to clipboard.'
 })
 
-$BtnCompileCancel.Add_Click({
-    if ($script:CompileFinished) {
-        $compileDialog.Close()
-        return
-    }
-    if (-not $script:CompileRunning -or $script:CompileCancelRequested) { return }
-    $ans = [System.Windows.MessageBox]::Show(
-        "Cancel shader compilation?`n`nPartial progress is saved so you can resume later.",
-        'Faye v0.1.1 — Cancel Compilation',
-        [System.Windows.MessageBoxButton]::YesNo,
-        [System.Windows.MessageBoxImage]::Question
-    )
-    if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
-        Request-FayeCompileCancel
-    }
-})
-
-$compileDialog.Add_Closing({
-    param($sender, $e)
-    if ($script:CompileRunning -and -not $script:CompileFinished) {
-        if (-not $script:CompileCancelRequested) {
-            $ans = [System.Windows.MessageBox]::Show(
-                "Cancel shader compilation and close this window?`n`nPartial progress is saved so you can resume later.",
-                'Faye v0.1.1 — Cancel Compilation',
-                [System.Windows.MessageBoxButton]::YesNo,
-                [System.Windows.MessageBoxImage]::Question
-            )
-            if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
-                Request-FayeCompileCancel
-            }
-        }
-        $e.Cancel = $true
+$window.Add_Closed({
+    if ($script:PlayTimer) {
+        $script:PlayTimer.Stop()
     }
 })
 

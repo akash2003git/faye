@@ -18,7 +18,7 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 exePath = "powershell.exe"
 pathDirs = Split(shell.ExpandEnvironmentStrings("%PATH%"), ";")
 For Each dirEntry In pathDirs
-    dirTrim = Trim(dirEntry)
+    dirTrim = Replace(Trim(dirEntry), Chr(34), "")
     If Len(dirTrim) > 0 Then
         candidate = fso.BuildPath(dirTrim, "pwsh.exe")
         If fso.FileExists(candidate) Then
