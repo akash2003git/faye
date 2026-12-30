@@ -195,7 +195,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let preload = Preload::asked(most);
     let most = preload.stays(most);
     let evicts = std::env::var("LARP_COLD_PSO_EVICT").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
-    let pipelines = Pipelines::with(&device, pack.clone(), pipeline_threads(), compiled)?.at_most(most).drawn_stay(!evicts).without(broken(&device, folder.as_deref()));
+    let pipelines = Pipelines::with(&device, pack.clone(), pipeline_threads(), compiled)?.at_most(most).drawn_stay(!evicts).compute_stays(super::pipelines::compute_stays_asked()).without(broken(&device, folder.as_deref()));
     let workers = Instant::now();
     let space = Arc::new(Space::new(&device)?);
     // SAFETY: the image and its tracker globals stay mapped for the renderer's lifetime.

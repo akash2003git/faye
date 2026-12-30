@@ -344,6 +344,11 @@ fn pso_floor_for(override_val: Option<usize>) -> Option<usize> {
     }
 }
 
+/// `LARP_PC_KEEP_COMPUTE=0`: compute pipelines go like any other while memory is short, as before ([`Pipelines::compute_stays`]).
+pub(super) fn compute_stays_asked() -> bool {
+    super::dlss_inputs::says("LARP_PC_KEEP_COMPUTE")
+}
+
 fn pso_floor() -> Option<usize> {
     static FLOOR: OnceLock<Option<usize>> = OnceLock::new();
     *FLOOR.get_or_init(|| pso_floor_for(parse_pso_floor(std::env::var("FAYE_PSO_FLOOR").ok().as_deref())))
@@ -405,7 +410,6 @@ impl Made {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn is_compute(&self) -> bool {
         self.recipe.as_ref().is_some_and(|r| r.programs.first.stage == Stage::Compute)
     }
@@ -623,6 +627,8 @@ pub struct Pipelines {
     threads: Vec<JoinHandle<()>>,
     /// What was ever drawn with stays, however much that is; what goes was only made ahead ([`Self::drawn_stay`]).
     drawn: bool,
+    /// Compute pipelines stay while memory is short ([`Self::compute_stays`]).
+    compute_stays: bool,
     /// So many states stay ([`KEPT`]).
     most: usize,
 }
@@ -831,7 +837,7 @@ impl Pipelines {
         let threads = (0..threads).map(start).collect::<Result<Vec<_>, _>>()?;
         // The standalone compiler never installs a state in the live set.
         let drops = if !threads.is_empty() && super::dlss_inputs::says("LARP_PC_PSO_ASYNC_DROP") { PsoDrops::new(4) } else { None };
-        Ok(Self { drops, shared, threads, drawn: false, most: KEPT })
+        Ok(Self { drops, shared, threads, drawn: false, compute_stays: false, most: KEPT })
     }
 
     /// From now on what counts as kept ([`Self::keep`]) has its other half with Windows, too; what `finished` does not know is made for that.
@@ -882,6 +888,12 @@ impl Pipelines {
     /// it. (Tequila lets none go by itself either: `LARP_COLD_PSO_EVICT`.)
     pub(crate) fn drawn_stay(mut self, on: bool) -> Self {
         self.drawn = on;
+        self
+    }
+
+    /// While memory is short, compute pipelines stay and only the others go (`LARP_PC_KEEP_COMPUTE=0` disables).
+    pub(crate) fn compute_stays(mut self, on: bool) -> Self {
+        self.compute_stays = on;
         self
     }
 
@@ -1040,6 +1052,15 @@ impl Pipelines {
     /// # Safety
     /// Whoever wanted a state ([`Self::want`]) has it in a list, or is through with it, [`STAYS`] turns later.
     pub(crate) unsafe fn turn(&self, through: &dyn Fn(Instant) -> bool) -> u32 {
+        // SAFETY: the caller's.
+        unsafe { self.turn_with(through, memory_free()) }
+    }
+
+    /// [`Self::turn`] with an explicit free-RAM sample (for deterministic testing).
+    ///
+    /// # Safety
+    /// As for [`Self::turn`].
+    unsafe fn turn_with(&self, through: &dyn Fn(Instant) -> bool, free_now: u64) -> u32 {
         /// So many at a time: this goes on beside the game.
         const AT_A_TIME: usize = 256;
         let s = &*self.shared;
@@ -1054,10 +1075,15 @@ impl Pipelines {
         } else {
             drop(free);
         }
-        let count = lock(&s.there).len();
+        let compute_stays = self.compute_stays && (1..ROOMY / 2).contains(&free_now);
+        let count = if compute_stays {
+            lock(&s.there).iter().filter(|m| !m.is_compute()).count()
+        } else {
+            lock(&s.there).len()
+        };
         let floor = pso_floor();
         let most = if count > floor.unwrap_or(KEPT).min(self.most) {
-            low_ram_cap(self.most, memory_free(), floor)
+            low_ram_cap(self.most, free_now, floor)
         } else {
             self.most
         };
@@ -1079,7 +1105,11 @@ impl Pipelines {
                 let key = if last == 0 { usize::MAX - i } else { i };
                 (last, key)
             })
-            .filter(|&(last, _)| {
+            .filter(|&(last, key)| {
+                let i = if last == 0 { usize::MAX - key } else { key };
+                if compute_stays && there[i].is_compute() {
+                    return false;
+                }
                 if last == 0 {
                     true
                 } else {
@@ -4394,5 +4424,36 @@ pub(crate) mod tests {
         assert_eq!(pso_floor_for(Some(2048)), Some(KEPT));
         assert_eq!(low_ram_cap(8192, 512 << 20, pso_floor_for(Some(6144))), 6144);
         assert_eq!(low_ram_cap(4096, 512 << 20, Some(5120)), 4096);
+    }
+
+    fn left_with(name: &str, compute_stays: bool, free: u64) -> Option<(usize, usize)> {
+        let device = device()?;
+        let depth_word = |stage| Data { words: vec![[1, 1, 0, 3]], ..Data::of(stage) }.written();
+        let (vs, cs) = (compiled("vs_6_0", TRIANGLE)?, compiled("cs_6_0", "[numthreads(1,1,1)] void main() {}")?);
+        let compute = || Data::of(super::super::bindings::tests::COMPUTE).written();
+        let pack = Arc::new(pack(name, &[(V_TRIANGLE, 1, 0, depth_word(VERTEX), vs), (98, 3, 0, compute(), cs.clone()), (99, 3, 0, compute(), cs)]));
+        let pipelines = Pipelines::new(&device, pack, 1).unwrap().at_most(1).compute_stays(compute_stays);
+        let draws = [0, 1, 2].map(|sample_mask| pipelines.prepare(&described(V_TRIANGLE, None, Graphics { sample_mask, ..depth_alone() }), false));
+        let computes = [98, 99].map(|hash| pipelines.prepare(&Pipeline::compute(hash, 0), false));
+        assert!(draws.iter().chain(&computes).all(|m| m.wait(Duration::from_secs(20)).is_some()));
+        counted(&pipelines, 5);
+        // SAFETY: nothing here has a state in a list.
+        (0..3 * STAYS).for_each(|_| _ = unsafe { pipelines.turn_with(&|_| true, free) });
+        let there = |of: &[Arc<Made>]| of.iter().filter(|m| m.state().is_some()).count();
+        Some((there(&draws), there(&computes)))
+    }
+
+    #[test]
+    fn compute_stays_while_memory_is_short() {
+        let Some(left) = left_with("compute-short", true, 512 << 20) else { return };
+        assert_eq!(left, (1, 2), "a frame cannot do without a compute pipeline, so those stay beside the one there is room for");
+    }
+
+    #[test]
+    fn compute_goes_as_before_with_the_switch_off_or_memory_enough() {
+        let Some(off) = left_with("compute-off", false, 512 << 20) else { return };
+        assert_eq!(off.0 + off.1, 1, "LARP_PC_KEEP_COMPUTE=0: {off:?}");
+        let enough = left_with("compute-enough", true, 8 << 30).unwrap();
+        assert_eq!(enough.0 + enough.1, 1, "the limit of a PC with memory free is what it was: {enough:?}");
     }
 }

@@ -3881,7 +3881,7 @@ mod tests {
 
     #[test]
     fn faye_wordmark_and_default_palette_render_cleanly() {
-        assert_eq!(super::super::theme::FAYE_VERSION, "0.1.0");
+        assert_eq!(super::super::theme::FAYE_VERSION, "0.1.2");
         let p = OverlayPalette::parse("");
         assert_eq!(p.name, "FAYE");
         assert_eq!(OverlayPalette::from_preset("faye").unwrap().name, "FAYE");

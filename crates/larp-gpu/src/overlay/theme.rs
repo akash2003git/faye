@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 /// Public Faye release version shown in the F9/F10 in-game overlays (decoupled from upstream
 /// `CARGO_PKG_VERSION` `"0.8.2"` so `render.pack` and `the_panels_have_the_programs_version` stay intact).
-pub(crate) const FAYE_VERSION: &str = "0.1.0";
+pub(crate) const FAYE_VERSION: &str = "0.1.2";
 
 /// Shared geometry tokens (logical px, multiplied by each overlay's scale)
 /// used by both the F9 performance panel and the F10 settings menu so the two
