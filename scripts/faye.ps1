@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Faye v0.1.1 CLI runner for Windows D3D12 Native compatibility layer (6 GB VRAM RTX 20/30-series & 16 GB RAM Edition).
+Faye v0.1.2 CLI runner for Windows D3D12 Native compatibility layer (6 GB VRAM RTX 20/30-series & 16 GB RAM Edition).
 .DESCRIPTION
 Applies the verified 6 GB VRAM + 16 GB RAM environment defaults (loading saved defaults from `faye.ini`
 when present, while preserving caller-set process environment overrides and explicit CLI flags) and
@@ -166,7 +166,7 @@ $fayeEnv = [ordered]@{
     FAYE_SPACE_SPILL_PHYS_MARGIN_MB = '384'
     FAYE_PSO_FLOOR                  = '5120'
     # Phase 2: Zero-Loss GPU, CPU & Frame-Pacing Headroom.
-    FAYE_HAND_OVER                  = '1'
+    FAYE_HAND_OVER                  = '0'
     FAYE_HIGH_RES_TIMER             = '1'
     FAYE_CORE_POLICY                = '1'
     FAYE_MENU_FPS_CAP               = '30'
@@ -295,7 +295,7 @@ function Require-GameDir {
     return $gameExe
 }
 
-Write-Host "=== FAYE v0.1.1 | $Command | profile=$Profile | fps=$Fps | denoiser=$Denoiser ===" -ForegroundColor Magenta
+Write-Host "=== FAYE v0.1.2 | $Command | profile=$Profile | fps=$Fps | denoiser=$Denoiser ===" -ForegroundColor Magenta
 
 switch ($Command) {
     'config' {

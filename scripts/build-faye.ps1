@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Builds Faye v0.1.1 (Windows D3D12 Native — 6 GB RTX 20/30 Edition) without Tauri, Node, pnpm, or NSIS.
+Builds Faye v0.1.2 (Windows D3D12 Native — 6 GB RTX 20/30 Edition) without Tauri, Node, pnpm, or NSIS.
 .DESCRIPTION
 Builds the native workspace (`native/`: `tequila_native.dll` and `tequila-native.exe`) and the root CLI
 (`apps/larp`: `tequila.exe` with `--features native-pack`), targeting portable `x86-64-v3` (AVX2 + FMA)
@@ -28,7 +28,7 @@ Copy built binaries, launcher (`Faye.cmd`, `scripts\faye*.ps1`, `scripts\faye-hi
 Create a clean, redistributable `dist\faye-v<Version>-win64.zip` and `dist\SHA256SUMS.txt` containing ONLY
 the 11 redistributable Faye files (excluding proprietary DLLs, shader packs, and local user configs).
 .PARAMETER Version
-Release version tag used for `-Package` archive naming (defaults to `0.1.1`).
+Release version tag used for `-Package` archive naming (defaults to `0.1.2`).
 .EXAMPLE
 .\scripts\build-faye.ps1 -Lto thin -Stage
 .EXAMPLE
@@ -44,7 +44,7 @@ param(
     [string]$Cpu = 'x86-64-v3',
     [string]$D3D12Core = $env:TEQUILA_D3D12CORE,
     [string]$PipelineList = $env:TEQUILA_NATIVE_LIST,
-    [string]$Version = '0.1.1',
+    [string]$Version = '0.1.2',
     [switch]$SkipCli,
     [switch]$SkipNative,
     [switch]$BundleNative,

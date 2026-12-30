@@ -1,8 +1,8 @@
 ﻿<#
 .SYNOPSIS
-Faye v0.1.1 — Plain, ultra-light native Windows WPF launcher for Windows D3D12 Native compatibility layer.
+Faye v0.1.2 — Plain, ultra-light native Windows WPF launcher for Windows D3D12 Native compatibility layer.
 .DESCRIPTION
-Zero-bloat native WPF launcher (<15 MB RAM while open) for Faye v0.1.1.
+Zero-bloat native WPF launcher (<15 MB RAM while open) for Faye v0.1.2.
 Organizes Launch & Settings, official SHA-256-verified Runtime downloads, and a 9-point
 system/runtime Health Check into three clean dark-slate tabs, persists user settings in `faye.ini`,
 and dispatches `scripts\faye.ps1` silently for Play and Precompile Shaders.
@@ -57,7 +57,7 @@ function Read-FayeIni([string]$Path) {
 
 function Write-FayeIni([string]$Path, [hashtable]$Values) {
     $lines = @(
-        '# Faye v0.1.1 local user settings (not committed to git)',
+        '# Faye v0.1.2 local user settings (not committed to git)',
         "GameDir=$($Values.GameDir)",
         "Fps=$($Values.Fps)",
         "Denoiser=$($Values.Denoiser)",
@@ -384,7 +384,7 @@ function Invoke-FayeHealthCheck([string]$BaseDir, [string]$GameDir) {
 
 function Format-SanitizedHealthReport($Report, [string]$BaseDir) {
     $lines = New-Object System.Collections.ArrayList
-    [void]$lines.Add('=== Faye v0.1.1 Health Check Report (Sanitized) ===')
+    [void]$lines.Add('=== Faye v0.1.2 Health Check Report (Sanitized) ===')
     [void]$lines.Add("Summary : $($Report.Summary)")
     [void]$lines.Add("Hardware: $($Report.Hardware.Summary)")
     [void]$lines.Add('')
@@ -436,7 +436,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Faye v0.1.1 — Windows D3D12 Native"
+        Title="Faye v0.1.2 — Windows D3D12 Native"
         Width="760" Height="660" MinWidth="720" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanMinimize"
@@ -539,7 +539,7 @@ $xaml = @'
             <StackPanel Grid.Column="0">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="FAYE" FontSize="21" FontWeight="Bold" Foreground="#F4F4F6"/>
-                    <TextBlock Text="v0.1.1" FontSize="12.5" FontWeight="SemiBold" Foreground="#A855F7" Margin="8,5,0,0"/>
+                    <TextBlock Text="v0.1.2" FontSize="12.5" FontWeight="SemiBold" Foreground="#A855F7" Margin="8,5,0,0"/>
                 </StackPanel>
                 <TextBlock Text="Windows D3D12 Native — 6 GB RTX 20/30 Edition" FontSize="11.5" Foreground="#A6ADBE"/>
             </StackPanel>
@@ -627,8 +627,10 @@ $xaml = @'
                                 </ComboBox>
 
                                 <TextBlock Grid.Row="3" Grid.Column="0" x:Name="LblSteadyGI" Text="Steady GI" Style="{StaticResource MutedLabel}" Margin="0,0,0,9"/>
-                                <CheckBox Grid.Row="3" Grid.Column="1" x:Name="ChkSteadyGI" Content="Enable LARP_STEADY_INDIRECT_LIGHT=1 (Off by default)"
-                                          Foreground="#F4F4F6" VerticalAlignment="Center" Margin="0,0,0,9"/>
+                                <CheckBox Grid.Row="3" Grid.Column="1" x:Name="ChkSteadyGI"
+                                          Foreground="#F4F4F6" VerticalAlignment="Center" Margin="0,0,0,9">
+                                    <TextBlock Text="Enable LARP_STEADY_INDIRECT_LIGHT=1 (Off by default)"/>
+                                </CheckBox>
 
                                 <TextBlock Grid.Row="4" Grid.Column="0" x:Name="LblExtraEnv" Text="Extra Env Vars" Style="{StaticResource MutedLabel}"/>
                                 <TextBox Grid.Row="4" Grid.Column="1" x:Name="TxtExtraEnv" ToolTip="Optional overrides: KEY=VAL; KEY2=VAL2"/>
@@ -737,7 +739,7 @@ $compileXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Name="DlgCompile"
-        Title="Faye v0.1.1 — Shader &amp; Pipeline Compilation"
+        Title="Faye v0.1.2 — Shader &amp; Pipeline Compilation"
         Width="820" Height="560" MinWidth="700" MinHeight="440"
         WindowStartupLocation="CenterOwner"
         ResizeMode="CanResize"
@@ -899,7 +901,7 @@ function New-FayeCompileDialog {
             if (-not $script:CompileRunning -or $script:CompileCancelRequested) { return }
             $ans = [System.Windows.MessageBox]::Show(
                 "Cancel shader compilation?`n`nPartial progress is saved so you can resume later.",
-                'Faye v0.1.1 — Cancel Compilation',
+                'Faye v0.1.2 — Cancel Compilation',
                 [System.Windows.MessageBoxButton]::YesNo,
                 [System.Windows.MessageBoxImage]::Question
             )
@@ -914,7 +916,7 @@ function New-FayeCompileDialog {
             if (-not $script:CompileCancelRequested) {
                 $ans = [System.Windows.MessageBox]::Show(
                     "Cancel shader compilation and close this window?`n`nPartial progress is saved so you can resume later.",
-                    'Faye v0.1.1 — Cancel Compilation',
+                    'Faye v0.1.2 — Cancel Compilation',
                     [System.Windows.MessageBoxButton]::YesNo,
                     [System.Windows.MessageBoxImage]::Question
                 )
@@ -1003,7 +1005,7 @@ function Start-RuntimeDownload([object[]]$Entries) {
             param([string]$url, [string]$destPart)
             $wc = New-Object System.Net.WebClient
             try {
-                $wc.Headers.Add('User-Agent', 'Faye-Launcher/0.1.1')
+                $wc.Headers.Add('User-Agent', 'Faye-Launcher/0.1.2')
                 $wc.DownloadFile($url, $destPart)
             } finally {
                 $wc.Dispose()
@@ -1576,7 +1578,7 @@ function Start-FayePrecompile {
     if (-not $vals.GameDir -or -not (Test-Path -LiteralPath (Join-Path $vals.GameDir 'game_scarlett_master.exe') -PathType Leaf)) {
         [System.Windows.MessageBox]::Show(
             "game_scarlett_master.exe was not found in:`n`n$($vals.GameDir)`n`nPlease select your Xbox v1.0.2.1 game folder first.",
-            'Faye v0.1.1 — Game Folder Required',
+            'Faye v0.1.2 — Game Folder Required',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Warning
         ) | Out-Null
@@ -1599,7 +1601,7 @@ function Start-FayePrecompile {
     try {
         New-Item -ItemType Directory -Force -Path $embedDir | Out-Null
     } catch {
-        [System.Windows.MessageBox]::Show("Could not create temporary compiler state folder:`n`n$embedDir`n`n$($_.Exception.Message)", 'Faye v0.1.1 — Precompile Failed', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
+        [System.Windows.MessageBox]::Show("Could not create temporary compiler state folder:`n`n$embedDir`n`n$($_.Exception.Message)", 'Faye v0.1.2 — Precompile Failed', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
         return
     }
     $envMap = Get-ExtraEnvMap $vals.ExtraEnv
@@ -1609,7 +1611,7 @@ function Start-FayePrecompile {
         $proc = [System.Diagnostics.Process]::Start($psi)
     } catch {
         try { Remove-Item -LiteralPath $embedDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
-        [System.Windows.MessageBox]::Show("Could not start the shader compiler:`n`n$($_.Exception.Message)", 'Faye v0.1.1 — Precompile Failed', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
+        [System.Windows.MessageBox]::Show("Could not start the shader compiler:`n`n$($_.Exception.Message)", 'Faye v0.1.2 — Precompile Failed', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
         $TxtStatus.Text = 'Failed to start shader compiler.'
         return
     }
@@ -1658,7 +1660,7 @@ function Start-FayePlay {
     if (-not (Test-Path -LiteralPath $tequilaExe -PathType Leaf)) {
         [System.Windows.MessageBox]::Show(
             "tequila.exe was not found in:`n`n$runtimeBase`n`nBuild or stage Faye first.",
-            'Faye v0.1.1 — Runtime Missing',
+            'Faye v0.1.2 — Runtime Missing',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Warning
         ) | Out-Null
@@ -1668,7 +1670,7 @@ function Start-FayePlay {
     if ($script:PlayProc -and -not $script:PlayProc.HasExited) {
         [System.Windows.MessageBox]::Show(
             "Faye is already running. Close the game before launching again.",
-            'Faye v0.1.1 — Already Running',
+            'Faye v0.1.2 — Already Running',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Information
         ) | Out-Null
@@ -1678,7 +1680,7 @@ function Start-FayePlay {
     if (-not $vals.GameDir -or -not (Test-Path -LiteralPath (Join-Path $vals.GameDir 'game_scarlett_master.exe') -PathType Leaf)) {
         [System.Windows.MessageBox]::Show(
             "game_scarlett_master.exe was not found in:`n`n$($vals.GameDir)`n`nPlease select your Xbox v1.0.2.1 game folder first.",
-            'Faye v0.1.1 — Game Folder Required',
+            'Faye v0.1.2 — Game Folder Required',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Warning
         ) | Out-Null
@@ -1703,7 +1705,7 @@ function Start-FayePlay {
     } catch {
         [System.Windows.MessageBox]::Show(
             "Could not start Faye:`n`n$($_.Exception.Message)",
-            'Faye v0.1.1 — Launch Failed',
+            'Faye v0.1.2 — Launch Failed',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Error
         ) | Out-Null
@@ -1732,7 +1734,7 @@ function Start-FayePlay {
             if ($code -ne 0) {
                 [System.Windows.MessageBox]::Show(
                     "Faye exited with code $code.`n`nClick Open Logs in the launcher to inspect the latest session log.",
-                    'Faye v0.1.1 — Launch Error',
+                    'Faye v0.1.2 — Launch Error',
                     [System.Windows.MessageBoxButton]::OK,
                     [System.Windows.MessageBoxImage]::Error
                 ) | Out-Null
@@ -1758,7 +1760,7 @@ function Import-FayeSaves {
     if ($legacyCount -gt 0) {
         $ans = [System.Windows.MessageBox]::Show(
             "Legacy saves were found at:`n$legacy`n`nYes = Import these legacy saves`nNo = Choose another folder`nCancel = Abort",
-            'Faye v0.1.1 — Import Saves',
+            'Faye v0.1.2 — Import Saves',
             [System.Windows.MessageBoxButton]::YesNoCancel,
             [System.Windows.MessageBoxImage]::Question
         )
@@ -1795,7 +1797,7 @@ function Import-FayeSaves {
     }
 
     if (-not $source -or -not (Test-Path -LiteralPath $source -PathType Container)) {
-        [System.Windows.MessageBox]::Show("The selected save folder does not exist:`n`n$source", 'Faye v0.1.1 — Import Saves', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
+        [System.Windows.MessageBox]::Show("The selected save folder does not exist:`n`n$source", 'Faye v0.1.2 — Import Saves', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
         $TxtStatus.Text = 'Import Saves skipped: folder not found.'
         return
     }
@@ -1804,7 +1806,7 @@ function Import-FayeSaves {
     if ($sourceFull.Equals($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
         [System.Windows.MessageBox]::Show(
             "The selected folder is already the Faye saves folder:`n`n$dest",
-            'Faye v0.1.1 — Import Saves',
+            'Faye v0.1.2 — Import Saves',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Warning
         ) | Out-Null
@@ -1815,7 +1817,7 @@ function Import-FayeSaves {
     if ($srcFiles.Count -eq 0) {
         [System.Windows.MessageBox]::Show(
             "No save files were found in:`n`n$source",
-            'Faye v0.1.1 — Import Saves',
+            'Faye v0.1.2 — Import Saves',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Warning
         ) | Out-Null
@@ -1848,12 +1850,12 @@ function Import-FayeSaves {
         if ($backupPath) {
             $msg += "`n`nExisting saves were backed up to:`n$backupPath"
         }
-        [System.Windows.MessageBox]::Show($msg, 'Faye v0.1.1 — Saves Imported', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
+        [System.Windows.MessageBox]::Show($msg, 'Faye v0.1.2 — Saves Imported', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
         $TxtStatus.Text = "Imported $copied save file(s) to $dest"
     } catch {
         [System.Windows.MessageBox]::Show(
             "Import Saves failed:`n`n$($_.Exception.Message)",
-            'Faye v0.1.1 — Import Saves',
+            'Faye v0.1.2 — Import Saves',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Error
         ) | Out-Null
@@ -1866,7 +1868,7 @@ function Clear-FayeShaderCache {
     if ($running.Count -gt 0) {
         [System.Windows.MessageBox]::Show(
             "Faye is currently running. Please close the game before clearing the shader cache.",
-            'Faye v0.1.1 — Clear Shader Cache',
+            'Faye v0.1.2 — Clear Shader Cache',
             [System.Windows.MessageBoxButton]::OK,
             [System.Windows.MessageBoxImage]::Warning
         ) | Out-Null
@@ -1897,7 +1899,7 @@ function Clear-FayeShaderCache {
     )
     $ans = [System.Windows.MessageBox]::Show(
         ($lines -join "`n"),
-        'Faye v0.1.1 — Clear Shader Cache',
+        'Faye v0.1.2 — Clear Shader Cache',
         [System.Windows.MessageBoxButton]::YesNo,
         [System.Windows.MessageBoxImage]::Warning
     )
@@ -1924,7 +1926,7 @@ function Clear-FayeShaderCache {
     $TxtStatus.Text = "Cleared shader cache — freed $freedMb MiB."
     [System.Windows.MessageBox]::Show(
         "Shader cache cleared.`n`nFreed: $freedMb MiB`n`nYour saves and settings were not touched.",
-        'Faye v0.1.1 — Clear Shader Cache',
+        'Faye v0.1.2 — Clear Shader Cache',
         [System.Windows.MessageBoxButton]::OK,
         [System.Windows.MessageBoxImage]::Information
     ) | Out-Null
@@ -1998,7 +2000,7 @@ $BtnSave.Add_Click({
 $BtnResetDefaults.Add_Click({
     $ans = [System.Windows.MessageBox]::Show(
         "Reset launcher settings back to Faye 1:1 Series S defaults (30 FPS, Vanilla denoiser, Auto texture heaps, Steady GI off, empty extra env)?`n`nYour Game Folder path will be preserved.",
-        'Faye v0.1.1 — Reset Defaults',
+        'Faye v0.1.2 — Reset Defaults',
         [System.Windows.MessageBoxButton]::YesNo,
         [System.Windows.MessageBoxImage]::Question
     )
@@ -2028,7 +2030,7 @@ $BtnResetDefaults.Add_Click({
     if ($candidates.Count -gt 0) {
         $iniAns = [System.Windows.MessageBox]::Show(
             "Also reset in-game F10 settings.ini back to Faye defaults?`n`nFound:`n$($candidates -join "`n")",
-            'Faye v0.1.1 — Reset In-Game F10 Settings?',
+            'Faye v0.1.2 — Reset In-Game F10 Settings?',
             [System.Windows.MessageBoxButton]::YesNo,
             [System.Windows.MessageBoxImage]::Question
         )

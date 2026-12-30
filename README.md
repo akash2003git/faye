@@ -1,4 +1,4 @@
-# Faye `v0.1.1` — Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
+# Faye `v0.1.2` — Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
 
 **Faye** is a lightweight, zero-bloat Windows D3D12 Compatibility Layer built on **Tequila `v0.8.2`**, engineered specifically for **6 GB VRAM NVIDIA RTX 20/30-series GPUs** and **16 GB RAM** Windows PCs running `1920×1080` SDR at **full uncut Xbox Series S visual parity** (720p→1080p DLSS Quality Preset K, Full Texture Detail, 16× AF, 100% Draw/Crowd/Traffic, Hardware RT ON, Medium Shadows & GI).
 
@@ -12,7 +12,7 @@
 
 ## Honest Hardware & Scope Disclaimer
 
-Faye `v0.1.1` was developed and benchmarked exclusively on:
+Faye `v0.1.2` was developed and benchmarked exclusively on:
 - **CPU:** Intel Core i7-11800H (8C/16T, AVX2)
 - **GPU:** NVIDIA GeForce RTX 3060 Laptop GPU (`5,994 MiB` physical GDDR6, `5,226 MiB` DXGI budget, Resizable BAR **ON**)
 - **RAM:** `16 GB` DDR4-3200 + `66 GB` Windows pagefile (Windows 11 x64, `1920×1080` SDR)
@@ -37,7 +37,7 @@ At **higher (uncut) visual parity**, Faye `v0.1.1` (Session #5) beat the baselin
 
 ---
 
-## Quickstart / Fresh Installation (`faye-v0.1.1-win64.zip`)
+## Quickstart / Fresh Installation (`faye-v0.1.2-win64.zip`)
 
 ### 1. Prerequisites
 - **Legal Xbox `v1.0.2.1` game files** (`game_scarlett_master.exe` + game archives). Faye does not include or distribute game files or proprietary SDK DLLs.
@@ -56,7 +56,7 @@ At **higher (uncut) visual parity**, Faye `v0.1.1` (Session #5) beat the baselin
    - *(Optional, 1-time for ReBAR users)*: Run `.\scripts\faye.ps1 nvprofile` once in an **Administrator** PowerShell to write NVIDIA's per-app ReBAR profile flags for `tequila.exe` automatically.
 
 ### 3. Import Saves & Transfer Existing Saves
-Faye `v0.1.1` includes a built-in **`Import Saves`** button on the **Launch & Settings** tab:
+Faye `v0.1.2` includes a built-in **`Import Saves`** button on the **Launch & Settings** tab:
 
 1. **Back up** your existing saves somewhere safe first.
 2. Click **`Import Saves`**:
@@ -105,7 +105,7 @@ Requires Rust (`rustup`, MSVC toolchain) and Windows SDK `10.0.26100.0+` (`dxc.e
 # Portable x86-64-v3 build + stage into dist\faye\
 .\scripts\build-faye.ps1 -Lto thin -Stage
 
-# Build clean redistributable release zip (dist\faye-v0.1.1-win64.zip + dist\SHA256SUMS.txt)
+# Build clean redistributable release zip (dist\faye-v0.1.2-win64.zip + dist\SHA256SUMS.txt)
 .\scripts\build-faye.ps1 -Lto fat -Stage -Package
 ```
 
@@ -131,7 +131,7 @@ Every Faye optimization can be disabled or tuned at runtime via environment vari
 | Physical `LocalRoom` Headroom Margin (MiB) | `FAYE_SPACE_SPILL_PHYS_MARGIN_MB` | `384` | `0` (legacy DXGI) |
 | Texture Heap Size (MiB) | `FAYE_TEXTURE_HEAP_MB` | `auto` (`16`) | `8`, `16`, or `32` |
 | PSO Cache Floor | `FAYE_PSO_FLOOR` | `5120` | `0` |
-| Cooperative CPU Spin-Yield | `FAYE_HAND_OVER` | `1` | `0` |
+| Cooperative CPU Spin-Yield | `FAYE_HAND_OVER` | `0` (opt-in `1`) | `0` |
 | High-Res Timer + `400 µs` Spin Tail | `FAYE_HIGH_RES_TIMER` | `1` | `0` |
 | D3D Background Thread EcoQoS | `FAYE_CORE_POLICY` | `1` | `0` |
 | Menu FPS Cap | `FAYE_MENU_FPS_CAP` | `30` | `0` |
@@ -139,6 +139,10 @@ Every Faye optimization can be disabled or tuned at runtime via environment vari
 | REBLUR Hit-Distance / Toksvig / Inline | `LARP_REBLUR_HITDIST` / `TOKSVIG` / `INLINE` | `1` / `1` / `1` | `0` |
 | Steady Indirect Light (GI) | `LARP_STEADY_INDIRECT_LIGHT` (or `-SteadyGI`) | `0` | `0` |
 | In-Game Overlay Theme | `LARP_OVERLAY_THEME` | `faye` | `sunset`, `obsidian`, `ember`, etc. |
+| Warm LIFO Job Futex | `LARP_PC_FUTEX_WARM` | `1` | `0` |
+| Low-RAM Compute PSO Retention | `LARP_PC_KEEP_COMPUTE` | `1` | `0` |
+| RT Prebuild L2 / 2-Way Decode / Used-Only Binds | `LARP_PC_RT_V2` | `1` | `0` |
+| Dynamic BLAS Unpacked IB Cache (32 MiB cap on <=6.5 GiB GPUs) | `LARP_RT_CACHE_IB` (`LARP_RT_CACHE_IB_MIB`) | `1` (`32` MiB) | `0` |
 
 ---
 
