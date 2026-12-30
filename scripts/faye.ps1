@@ -11,6 +11,8 @@ Subcommand to run: `play`, `precompile`, `pack`, `nvprofile`, `logs`, or `config
 Visual/upscaling profile: `series-s` (default: DLSS Quality 720p->1080p) or `balanced` (DLSS Balanced).
 .PARAMETER Denoiser
 RT denoiser mode: `vanilla` (default — fastest), `reblur` (optional BEER + NRD v4.18.0 REBLUR), `rr`, or `rr-force`.
+.PARAMETER VSync
+Enable LARP_VSYNC=1 (default: on — prevents 30 FPS tearing; pass off to disable).
 .PARAMETER Fps
 Target frame rate cap (`30` default; accepts `0` for uncapped or `20..240`).
 .PARAMETER TextureHeapMb
@@ -50,6 +52,9 @@ param(
 
     [ValidateSet('vanilla', 'reblur', 'rr', 'rr-force')]
     [string]$Denoiser = 'vanilla',
+
+    [ValidateSet('on', 'off')]
+    [string]$VSync = 'on',
 
     [ValidateScript({ $_ -eq 0 -or ($_ -ge 20 -and $_ -le 240) })]
     [int]$Fps = 30,
@@ -108,6 +113,13 @@ if (-not $PSBoundParameters.ContainsKey('Fps') -and $ini['Fps']) {
 }
 if (-not $PSBoundParameters.ContainsKey('Denoiser') -and $ini['Denoiser'] -in @('vanilla', 'reblur', 'rr', 'rr-force')) {
     $Denoiser = $ini['Denoiser']
+}
+if (-not $PSBoundParameters.ContainsKey('VSync') -and $ini['VSync']) {
+    if ($ini['VSync'] -in @('0', 'off', 'false')) {
+        $VSync = 'off'
+    } elseif ($ini['VSync'] -in @('1', 'on', 'true')) {
+        $VSync = 'on'
+    }
 }
 if (-not $PSBoundParameters.ContainsKey('TextureHeapMb') -and $ini['TextureHeapMb'] -in @('auto', '8', '16', '32')) {
     $TextureHeapMb = $ini['TextureHeapMb']
@@ -173,6 +185,7 @@ $fayeEnv = [ordered]@{
     LARP_PC_STATIC_ANISO            = '1'
     LARP_CSM_NO_HALFRES             = '1'
     LARP_RT_STEADY_OBJECTS          = '1'
+    LARP_VSYNC                      = $(if ($VSync -eq 'on') { '1' } else { '0' })
     # Phase 3: Optical Fidelity & Denoising (opt-in Steady GI + BEER + REBLUR).
     FAYE_REBLUR                     = '0'
     LARP_STEADY_INDIRECT_LIGHT      = $(if ($SteadyGI) { '1' } else { '0' })
@@ -189,7 +202,7 @@ if ($TextureHeapMb -ne 'auto') {
     $fayeEnv['FAYE_TEXTURE_HEAP_MB'] = $TextureHeapMb
 }
 
-# Leave FAYE_SPACE_LOCAL_CAP_MB unset (auto) by default so space.rs enforces 1536/1408 MiB on <=6.25 GiB GPUs
+# Leave FAYE_SPACE_LOCAL_CAP_MB unset (auto) by default so space.rs enforces 1504/1408 MiB on <=6.25 GiB GPUs
 # and 0 (uncapped) on 8+ GiB GPUs; honor caller overrides when explicitly set.
 $callerLocalCap = [Environment]::GetEnvironmentVariable('FAYE_SPACE_LOCAL_CAP_MB', 'Process')
 if (-not [string]::IsNullOrEmpty($callerLocalCap)) {
@@ -233,6 +246,7 @@ if ($PSBoundParameters.ContainsKey('Profile'))       { [void]$cliForced.Add('LAR
 if ($PSBoundParameters.ContainsKey('Fps'))           { [void]$cliForced.Add('LARP_FRAME_RATE') }
 if ($PSBoundParameters.ContainsKey('TextureHeapMb')) { [void]$cliForced.Add('FAYE_TEXTURE_HEAP_MB') }
 if ($PSBoundParameters.ContainsKey('SteadyGI'))      { [void]$cliForced.Add('LARP_STEADY_INDIRECT_LIGHT') }
+if ($PSBoundParameters.ContainsKey('VSync'))         { [void]$cliForced.Add('LARP_VSYNC') }
 if ($PSBoundParameters.ContainsKey('Denoiser')) {
     foreach ($dk in @('LARP_RR', 'LARP_RR_RAW_TITLE', 'FAYE_REBLUR', 'LARP_REBLUR_HITDIST', 'LARP_REBLUR_TOKSVIG')) {
         [void]$cliForced.Add($dk)
@@ -295,7 +309,7 @@ function Require-GameDir {
     return $gameExe
 }
 
-Write-Host "=== FAYE v0.1.2 | $Command | profile=$Profile | fps=$Fps | denoiser=$Denoiser ===" -ForegroundColor Magenta
+Write-Host "=== FAYE v0.1.2 | $Command | profile=$Profile | fps=$Fps | denoiser=$Denoiser | vsync=$VSync ===" -ForegroundColor Magenta
 
 switch ($Command) {
     'config' {
@@ -310,7 +324,7 @@ switch ($Command) {
             Write-Host ("    {0,-32} = {1}{2}" -f $k, $fayeEnv[$k], $tag)
         }
         if (-not $fayeEnv.Contains('FAYE_SPACE_LOCAL_CAP_MB')) {
-            Write-Host ("    {0,-32} = auto (1536/1408 on <=6.25 GiB, 0 on 8+ GiB)" -f 'FAYE_SPACE_LOCAL_CAP_MB')
+            Write-Host ("    {0,-32} = auto (1504/1408 on <=6.25 GiB, 0 on 8+ GiB)" -f 'FAYE_SPACE_LOCAL_CAP_MB')
         }
         if ($cliExe -and -not $DryRun) {
             Write-Host "`n  Runtime Config Check:" -ForegroundColor Cyan

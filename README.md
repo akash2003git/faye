@@ -127,7 +127,7 @@ Every Faye optimization can be disabled or tuned at runtime via environment vari
 | Steady Areas & RAM DXCache Trim | `FAYE_STEADY_AREAS` / `FAYE_RAM_TRIM` | `1` / `1` | `0` / `0` |
 | `space` Spill RAM Floor (MiB) | `FAYE_SPILL_RAM_FLOOR_MB` | `512` | `2048` (upstream) |
 | GPU COPY-Queue Live `space` Compaction | `FAYE_SPACE_COMPACT` | `1` | `0` |
-| Local `space` Dealt Heap Soft Cap (MiB) | `FAYE_SPACE_LOCAL_CAP_MB` | `auto` (`1536`/`1408` on `≤6.25G`, `0` on `8G+`) | `0` (uncapped) |
+| Local `space` Dealt Heap Soft Cap (MiB) | `FAYE_SPACE_LOCAL_CAP_MB` | `auto` (`1504`/`1408` on `≤6.25G`, `0` on `8G+`) | `0` (uncapped) |
 | Physical `LocalRoom` Headroom Margin (MiB) | `FAYE_SPACE_SPILL_PHYS_MARGIN_MB` | `384` | `0` (legacy DXGI) |
 | Texture Heap Size (MiB) | `FAYE_TEXTURE_HEAP_MB` | `auto` (`16`) | `8`, `16`, or `32` |
 | PSO Cache Floor | `FAYE_PSO_FLOOR` | `5120` | `0` |
@@ -143,6 +143,15 @@ Every Faye optimization can be disabled or tuned at runtime via environment vari
 | Low-RAM Compute PSO Retention | `LARP_PC_KEEP_COMPUTE` | `1` | `0` |
 | RT Prebuild L2 / 2-Way Decode / Used-Only Binds | `LARP_PC_RT_V2` | `1` | `0` |
 | Dynamic BLAS Unpacked IB Cache (32 MiB cap on <=6.5 GiB GPUs) | `LARP_RT_CACHE_IB` (`LARP_RT_CACHE_IB_MIB`) | `1` (`32` MiB) | `0` |
+| Frame-Pacing VSync | `LARP_VSYNC` (or `-VSync off`) | `1` | `0` |
+| Ignore Under-Budget Startup PDH `strayed` Spikes in `LocalRoom` | `FAYE_STRAYED_UNDER_BUDGET_GUARD` | `1` | `0` |
+| `files_card` Preflight Defrag + Urgent-Drop Spare Heap | `LARP_PC_DEFRAG_PACE_OPT` | `1` | `0` |
+| In-Place Barrier Coalescing | `LARP_PC_BARRIERS_IN_PLACE` | `1` | `0` |
+| Barrier v2 Overlap Fast Path | `LARP_PC_BARRIER_V2` | `1` | `0` |
+| Lockless 4 KiB `Uploads::small` Fast Path | `LARP_PC_TRANSFER_OPT` | `1` | `0` |
+| Batched `views` Sweep | `LARP_PC_VIEWS_SWEEP_OPT` | `1` | `0` |
+| Recorder Descriptor-Table Prefetch | `LARP_PC_PREFETCH_VIEWS` | `1` | `0` |
+| `ONE_ROW=64` RT Mirror View Bounds | `LARP_PC_ROWS_END` | `1` | `0` |
 
 ---
 

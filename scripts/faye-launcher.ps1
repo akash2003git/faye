@@ -62,6 +62,7 @@ function Write-FayeIni([string]$Path, [hashtable]$Values) {
         "Fps=$($Values.Fps)",
         "Denoiser=$($Values.Denoiser)",
         "TextureHeapMb=$($Values.TextureHeapMb)",
+        "VSync=$($Values.VSync)",
         "SteadyGI=$($Values.SteadyGI)",
         "ExtraEnv=$($Values.ExtraEnv)"
     )
@@ -437,7 +438,7 @@ $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Faye v0.1.2 — Windows D3D12 Native"
-        Width="760" Height="660" MinWidth="720" MinHeight="600"
+        Width="760" Height="690" MinWidth="720" MinHeight="630"
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanMinimize"
         Background="#14151A" Foreground="#F4F4F6"
@@ -605,6 +606,7 @@ $xaml = @'
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
 
                                 <TextBlock Grid.Row="0" Grid.Column="0" x:Name="LblFps" Text="FPS Cap" Style="{StaticResource MutedLabel}" Margin="0,0,0,9"/>
@@ -626,14 +628,20 @@ $xaml = @'
                                     <ComboBoxItem Content="8 MiB (Lower Defrag Traffic)" Tag="8"/>
                                 </ComboBox>
 
-                                <TextBlock Grid.Row="3" Grid.Column="0" x:Name="LblSteadyGI" Text="Steady GI" Style="{StaticResource MutedLabel}" Margin="0,0,0,9"/>
-                                <CheckBox Grid.Row="3" Grid.Column="1" x:Name="ChkSteadyGI"
+                                <TextBlock Grid.Row="3" Grid.Column="0" x:Name="LblVSync" Text="VSync" Style="{StaticResource MutedLabel}" Margin="0,0,0,9"/>
+                                <CheckBox Grid.Row="3" Grid.Column="1" x:Name="ChkVSync"
+                                          Foreground="#F4F4F6" VerticalAlignment="Center" Margin="0,0,0,9">
+                                    <TextBlock Text="Enable LARP_VSYNC=1 (On by default — prevents 30 FPS tearing)"/>
+                                </CheckBox>
+
+                                <TextBlock Grid.Row="4" Grid.Column="0" x:Name="LblSteadyGI" Text="Steady GI" Style="{StaticResource MutedLabel}" Margin="0,0,0,9"/>
+                                <CheckBox Grid.Row="4" Grid.Column="1" x:Name="ChkSteadyGI"
                                           Foreground="#F4F4F6" VerticalAlignment="Center" Margin="0,0,0,9">
                                     <TextBlock Text="Enable LARP_STEADY_INDIRECT_LIGHT=1 (Off by default)"/>
                                 </CheckBox>
 
-                                <TextBlock Grid.Row="4" Grid.Column="0" x:Name="LblExtraEnv" Text="Extra Env Vars" Style="{StaticResource MutedLabel}"/>
-                                <TextBox Grid.Row="4" Grid.Column="1" x:Name="TxtExtraEnv" ToolTip="Optional overrides: KEY=VAL; KEY2=VAL2"/>
+                                <TextBlock Grid.Row="5" Grid.Column="0" x:Name="LblExtraEnv" Text="Extra Env Vars" Style="{StaticResource MutedLabel}"/>
+                                <TextBox Grid.Row="5" Grid.Column="1" x:Name="TxtExtraEnv" ToolTip="Optional overrides: KEY=VAL; KEY2=VAL2"/>
                             </Grid>
                         </Border>
 
@@ -822,11 +830,13 @@ $BtnBrowse           = $window.FindName('BtnBrowse')
 $LblFps              = $window.FindName('LblFps')
 $LblDenoiser         = $window.FindName('LblDenoiser')
 $LblTexHeap          = $window.FindName('LblTexHeap')
+$LblVSync            = $window.FindName('LblVSync')
 $LblSteadyGI         = $window.FindName('LblSteadyGI')
 $LblExtraEnv         = $window.FindName('LblExtraEnv')
 $CmbFps              = $window.FindName('CmbFps')
 $CmbDenoiser         = $window.FindName('CmbDenoiser')
 $CmbTexHeap          = $window.FindName('CmbTexHeap')
+$ChkVSync            = $window.FindName('ChkVSync')
 $ChkSteadyGI         = $window.FindName('ChkSteadyGI')
 $TxtExtraEnv         = $window.FindName('TxtExtraEnv')
 $BtnPrecompile       = $window.FindName('BtnPrecompile')
@@ -946,6 +956,7 @@ function Get-CurrentValues {
         Fps           = if ($CmbFps.SelectedItem) { [string]$CmbFps.SelectedItem.Tag } else { '30' }
         Denoiser      = if ($CmbDenoiser.SelectedItem) { [string]$CmbDenoiser.SelectedItem.Tag } else { 'vanilla' }
         TextureHeapMb = if ($CmbTexHeap.SelectedItem) { [string]$CmbTexHeap.SelectedItem.Tag } else { 'auto' }
+        VSync         = if ($ChkVSync.IsChecked) { '1' } else { '0' }
         SteadyGI      = if ($ChkSteadyGI.IsChecked) { '1' } else { '0' }
         ExtraEnv      = $TxtExtraEnv.Text.Trim()
     }
@@ -957,6 +968,7 @@ function Update-ModifiedIndicators {
         @($LblFps,      'FPS Cap',       ($vals.Fps -ne '30')),
         @($LblDenoiser, 'RT Denoiser',   ($vals.Denoiser -ne 'vanilla')),
         @($LblTexHeap,  'Texture Heaps', ($vals.TextureHeapMb -ne 'auto')),
+        @($LblVSync,    'VSync',         ($vals.VSync -ne '1')),
         @($LblSteadyGI, 'Steady GI',     ($vals.SteadyGI -eq '1')),
         @($LblExtraEnv, 'Extra Env Vars',(-not [string]::IsNullOrWhiteSpace($vals.ExtraEnv)))
     )
@@ -1593,7 +1605,8 @@ function Start-FayePrecompile {
         '-GameDir', $vals.GameDir,
         '-Fps', $vals.Fps,
         '-Denoiser', $vals.Denoiser,
-        '-TextureHeapMb', $vals.TextureHeapMb
+        '-TextureHeapMb', $vals.TextureHeapMb,
+        '-VSync', $(if ($vals.VSync -eq '1') { 'on' } else { 'off' })
     )
     if ($vals.SteadyGI -eq '1') { $cliArgs += '-SteadyGI' }
 
@@ -1695,7 +1708,8 @@ function Start-FayePlay {
         '-GameDir', $vals.GameDir,
         '-Fps', $vals.Fps,
         '-Denoiser', $vals.Denoiser,
-        '-TextureHeapMb', $vals.TextureHeapMb
+        '-TextureHeapMb', $vals.TextureHeapMb,
+        '-VSync', $(if ($vals.VSync -eq '1') { 'on' } else { 'off' })
     )
     if ($vals.SteadyGI -eq '1') { $cliArgs += '-SteadyGI' }
     $envMap = Get-ExtraEnvMap $vals.ExtraEnv
@@ -1746,7 +1760,7 @@ function Start-FayePlay {
     })
     $script:PlayTimer = $timer
     $timer.Start()
-    $TxtStatus.Text = "Launched Faye (play, FPS=$($vals.Fps), denoiser=$($vals.Denoiser)) — no console window."
+    $TxtStatus.Text = "Launched Faye (play, FPS=$($vals.Fps), denoiser=$($vals.Denoiser), vsync=$(if ($vals.VSync -eq '1') { 'on' } else { 'off' })) — no console window."
 }
 
 function Import-FayeSaves {
@@ -1938,6 +1952,7 @@ $TxtGameDir.Text = if ($ini['GameDir']) { $ini['GameDir'] } elseif ($env:LARP_GA
 Select-ComboByTag $CmbFps      $(if ($ini['Fps']) { $ini['Fps'] } else { '30' })
 Select-ComboByTag $CmbDenoiser $(if ($ini['Denoiser']) { $ini['Denoiser'] } else { 'vanilla' })
 Select-ComboByTag $CmbTexHeap  $(if ($ini['TextureHeapMb']) { $ini['TextureHeapMb'] } else { 'auto' })
+$ChkVSync.IsChecked = ($ini['VSync'] -ne '0')
 $ChkSteadyGI.IsChecked = ($ini['SteadyGI'] -eq '1')
 $TxtExtraEnv.Text = if ($ini['ExtraEnv']) { $ini['ExtraEnv'] } else { '' }
 
@@ -1947,7 +1962,7 @@ if ($ValidateOnly) {
     foreach ($ctrl in @(
         $MainTabs, $TabLaunch, $TabRuntimes, $TabHealth,
         $TxtHardware, $TxtReadinessSummary, $BtnQuickRuntimes,
-        $TxtGameDir, $BtnBrowse, $CmbFps, $CmbDenoiser, $CmbTexHeap, $ChkSteadyGI, $TxtExtraEnv,
+        $TxtGameDir, $BtnBrowse, $CmbFps, $CmbDenoiser, $CmbTexHeap, $ChkVSync, $LblVSync, $ChkSteadyGI, $TxtExtraEnv,
         $BtnPrecompile, $BtnImportSaves, $BtnClearShaderCache, $BtnOpenData, $BtnLogs, $BtnSave, $BtnResetDefaults, $BtnPlay,
         $BtnRefreshRuntimes, $BtnDownloadRequired, $PnlRuntimes, $TxtRuntimeProgress,
         $TxtHealthSummary, $BtnRunHealth, $BtnCopyHealth, $PnlHealth, $TxtStatus
@@ -1972,6 +1987,8 @@ if ($ValidateOnly) {
 $CmbFps.Add_SelectionChanged({ Update-ModifiedIndicators })
 $CmbDenoiser.Add_SelectionChanged({ Update-ModifiedIndicators })
 $CmbTexHeap.Add_SelectionChanged({ Update-ModifiedIndicators })
+$ChkVSync.Add_Checked({ Update-ModifiedIndicators })
+$ChkVSync.Add_Unchecked({ Update-ModifiedIndicators })
 $ChkSteadyGI.Add_Checked({ Update-ModifiedIndicators })
 $ChkSteadyGI.Add_Unchecked({ Update-ModifiedIndicators })
 $TxtExtraEnv.Add_TextChanged({ Update-ModifiedIndicators })
@@ -1999,7 +2016,7 @@ $BtnSave.Add_Click({
 
 $BtnResetDefaults.Add_Click({
     $ans = [System.Windows.MessageBox]::Show(
-        "Reset launcher settings back to Faye 1:1 Series S defaults (30 FPS, Vanilla denoiser, Auto texture heaps, Steady GI off, empty extra env)?`n`nYour Game Folder path will be preserved.",
+        "Reset launcher settings back to Faye 1:1 Series S defaults (30 FPS, Vanilla denoiser, Auto texture heaps, VSync on, Steady GI off, empty extra env)?`n`nYour Game Folder path will be preserved.",
         'Faye v0.1.2 — Reset Defaults',
         [System.Windows.MessageBoxButton]::YesNo,
         [System.Windows.MessageBoxImage]::Question
@@ -2009,6 +2026,7 @@ $BtnResetDefaults.Add_Click({
     Select-ComboByTag $CmbFps '30'
     Select-ComboByTag $CmbDenoiser 'vanilla'
     Select-ComboByTag $CmbTexHeap 'auto'
+    $ChkVSync.IsChecked = $true
     $ChkSteadyGI.IsChecked = $false
     $TxtExtraEnv.Text = ''
     Write-FayeIni $IniPath (Get-CurrentValues)
