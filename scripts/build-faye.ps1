@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Builds Faye v0.1.2 (Windows D3D12 Native — 6 GB RTX 20/30 Edition) without Tauri, Node, pnpm, or NSIS.
+Builds Faye v0.1.2 (Windows D3D12 Native — 6 GB VRAM ReBAR Edition) without Tauri, Node, pnpm, or NSIS.
 .DESCRIPTION
 Builds the native workspace (`native/`: `tequila_native.dll` and `tequila-native.exe`) and the root CLI
 (`apps/larp`: `tequila.exe` with `--features native-pack`), targeting portable `x86-64-v3` (AVX2 + FMA)

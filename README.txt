@@ -1,10 +1,10 @@
 ================================================================================
-FAYE v0.1.1 - Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
+FAYE v0.1.2 - Windows D3D12 Compatibility Layer (6 GB VRAM ReBAR Edition)
 ================================================================================
 
 Faye is a lightweight, zero-bloat Windows D3D12 compatibility layer built on
-Tequila v0.8.2, tuned for 6 GB VRAM NVIDIA RTX 20/30-series GPUs and 16 GB RAM
-Windows PCs at full uncut Xbox Series S 1:1 visual parity (1920x1080 SDR,
+Tequila v0.8.2, tuned for 6 GB VRAM NVIDIA RTX 30-series+ GPUs (with Resizable BAR)
+and 16 GB RAM Windows PCs at full uncut Xbox Series S 1:1 visual parity (1920x1080 SDR,
 720p->1080p DLSS Quality Preset K, Full Textures, 16x AF, 100% Draw/Crowd/
 Traffic, Hardware RT ON, Medium Shadows & GI, 30 FPS default).
 
@@ -12,7 +12,7 @@ License: GNU General Public License v3.0 or later (see LICENSE & ATTRIBUTION.md)
 No game files, copyrighted assets, or proprietary SDK DLLs are included.
 
 HONEST HARDWARE NOTE:
-Faye v0.1.1 was tested exclusively on a 6 GB RTX 3060 Laptop GPU + i7-11800H +
+Faye v0.1.2 was tested exclusively on a 6 GB RTX 3060 Laptop GPU (ReBAR ON) + i7-11800H +
 16 GB RAM. 8 GB+ GPUs have NOT been benchmarked yet (base Tequila v0.8.2 may be
 equal or faster on 8 GB+ cards). On >6.25 GiB GPUs, Faye automatically disables
 its 6 GB local VRAM soft cap.
@@ -23,7 +23,8 @@ its 6 GB local VRAM soft cap.
 Prerequisites:
   - Legal Xbox v1.0.2.1 game files (folder containing game_scarlett_master.exe)
   - Windows 10/11 x64, AVX2 CPU, 16 GB+ RAM (Pagefile left on System Managed)
-  - NVIDIA RTX GPU with Driver 576.00+ (Resizable BAR ON in BIOS recommended)
+  - NVIDIA RTX 30-series+ GPU with Resizable BAR ON and Driver 576.00+
+    (Stock RTX 20-series / non-ReBAR GPUs: add LARP_PC_RENDER_SHARED=1 in Extra Env Vars to test via slower staged CPU->VRAM copies)
   - ~6 GB free disk space for compiled shaders and pipeline cache
 
 Steps:
@@ -69,7 +70,7 @@ Steps:
 --------------------------------------------------------------------------------
 2. IMPORT SAVES & TRANSFER EXISTING SAVES
 --------------------------------------------------------------------------------
-Faye v0.1.1 adds an "Import Saves" button on the Launch & Settings tab:
+Faye v0.1.2 includes an "Import Saves" button on the Launch & Settings tab:
 
   1. Keep a backup copy of your existing saves somewhere safe first.
   2. Click "Import Saves":
@@ -125,7 +126,11 @@ A: No. The WPF Shader & Pipeline Compilation dialog shows live step text,
 
 Q: How do I check if Resizable BAR (ReBAR) is ON?
 A: Open NVIDIA Control Panel -> Help -> System Information -> look for
-   "Resizable BAR: Yes". Faye still runs with ReBAR off, just faster with it ON.
+   "Resizable BAR: Yes". Resizable BAR is required by default for Native
+   GPU_UPLOAD. On GPUs without ReBAR (such as stock RTX 20-series), add
+   LARP_PC_RENDER_SHARED=1 in the launcher's "Extra Env Vars" box to test
+   using the slower staged CPU->VRAM copy fallback (expect lower FPS and
+   higher RAM/PCIe overhead).
 
 Q: Crashing or heavy stuttering on 16 GB RAM?
 A: Make sure Windows Virtual Memory (Pagefile) is set to "System Managed" (or

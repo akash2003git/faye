@@ -307,7 +307,7 @@ function Invoke-FayeHealthCheck([string]$BaseDir, [string]$GameDir) {
     }
     if ($hw.GpuName -notmatch 'NVIDIA|RTX|GTX') {
         $gpuStatus = 'WARN'
-        $gpuFix = 'Faye is tuned for NVIDIA RTX 20/30-series GPUs. Non-NVIDIA GPUs should use FSR (Runtimes tab) or TAAU.'
+        $gpuFix = 'Faye is tuned for NVIDIA RTX 30-series+ GPUs with Resizable BAR. Non-ReBAR GPUs (e.g. stock RTX 20-series) need LARP_PC_RENDER_SHARED=1 in Extra Env Vars; non-NVIDIA GPUs should use FSR (Runtimes tab) or TAAU.'
     }
     [void]$checks.Add([pscustomobject]@{ Name = 'GPU & VRAM'; Status = $gpuStatus; Required = $true; Detail = $gpuNote; Fix = $gpuFix })
 
@@ -542,7 +542,7 @@ $xaml = @'
                     <TextBlock Text="FAYE" FontSize="21" FontWeight="Bold" Foreground="#F4F4F6"/>
                     <TextBlock Text="v0.1.2" FontSize="12.5" FontWeight="SemiBold" Foreground="#A855F7" Margin="8,5,0,0"/>
                 </StackPanel>
-                <TextBlock Text="Windows D3D12 Native — 6 GB RTX 20/30 Edition" FontSize="11.5" Foreground="#A6ADBE"/>
+                <TextBlock Text="Windows D3D12 Native — 6 GB VRAM ReBAR Edition" FontSize="11.5" Foreground="#A6ADBE"/>
             </StackPanel>
             <TextBlock Grid.Column="1" x:Name="TxtHardware" Text="Detecting hardware..." FontSize="11.5" Foreground="#A6ADBE" VerticalAlignment="Center"/>
         </Grid>

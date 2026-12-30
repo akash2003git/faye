@@ -1,10 +1,10 @@
-# Faye `v0.1.2` — Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
+# Faye `v0.1.2` — Windows D3D12 Compatibility Layer (6 GB VRAM ReBAR Edition)
 
-**Faye** is a lightweight, zero-bloat Windows D3D12 Compatibility Layer built on **Tequila `v0.8.2`**, engineered specifically for **6 GB VRAM NVIDIA RTX 20/30-series GPUs** and **16 GB RAM** Windows PCs running `1920×1080` SDR at **full uncut Xbox Series S visual parity** (720p→1080p DLSS Quality Preset K, Full Texture Detail, 16× AF, 100% Draw/Crowd/Traffic, Hardware RT ON, Medium Shadows & GI).
+**Faye** is a lightweight, zero-bloat Windows D3D12 Compatibility Layer built on **Tequila `v0.8.2`**, engineered specifically for **6 GB VRAM NVIDIA RTX 30-series+ GPUs (with Resizable BAR)** and **16 GB RAM** Windows PCs running `1920×1080` SDR at **full uncut Xbox Series S visual parity** (720p→1080p DLSS Quality Preset K, Full Texture Detail, 16× AF, 100% Draw/Crowd/Traffic, Hardware RT ON, Medium Shadows & GI).
 
 - **Zero launcher bloat:** No Tauri, Node.js, pnpm, or WebView2 runtime — ships a plain native Windows WPF launcher (`Faye.cmd`, `< 15 MB` RAM) and a portable PowerShell CLI (`scripts\faye.ps1`). Launches silently with zero PowerShell or terminal console windows via `scripts\faye-hidden.vbs`.
 - **Isolated user data:** Saves, settings, shader caches, and logs live under `%LOCALAPPDATA%\faye\` (data, cache, dxcache, logs), with 1-click import of legacy saves.
-- **6 GB VRAM survival without downgrading visuals:** 5-tier WDDM residency priorities, closed-loop `SpillGuard`, `IDXGIAdapter3::SetVideoMemoryReservation`, cold & boot-orphan RT/DS demotion, GPU COPY-queue live `space` compaction with `O(1)` fullest-heap-first local packing, and an automatic `space` local cap (`1,536 MiB` Vanilla / `1,408 MiB` REBLUR on `≤ 6.25 GiB` GPUs).
+- **6 GB VRAM survival without downgrading visuals:** 5-tier WDDM residency priorities, closed-loop `SpillGuard`, `IDXGIAdapter3::SetVideoMemoryReservation`, cold & boot-orphan RT/DS demotion, GPU COPY-queue live `space` compaction with `O(1)` fullest-heap-first local packing, and an automatic `space` local cap (`1,376 MiB` Vanilla / `1,312 MiB` REBLUR on `≤ 6.25 GiB` GPUs).
 - **Optional BEER + REBLUR (NRD v4.18.0):** Drop `Prosecco-Reblur.dll` into `native\` and toggle `-Denoiser reblur` for full-resolution traced+Toksvig specular denoising at ~2.5–3.5 FPS cost vs Vanilla (`-87.7%` fewer long frames vs pre-compaction).
 - **Reversible by design:** Every Faye subsystem has an explicit `=0` runtime kill-switch.
 
@@ -42,7 +42,7 @@ At **higher (uncut) visual parity**, Faye `v0.1.1` (Session #5) beat the baselin
 ### 1. Prerequisites
 - **Legal Xbox `v1.0.2.1` game files** (`game_scarlett_master.exe` + game archives). Faye does not include or distribute game files or proprietary SDK DLLs.
 - **Windows 10/11 x64** with an **AVX2** CPU (`x86-64-v3`).
-- **NVIDIA RTX GPU** with **Driver `576.00+`** (required for DLSS `310.9.16` & Reflex). **Resizable BAR ON** in BIOS is strongly recommended (Faye still runs without it, just with slightly higher upload overhead).
+- **NVIDIA RTX 30-series+ GPU** with **Resizable BAR ON** in BIOS and **Driver `576.00+`** (required for DLSS `310.9.16`, Reflex, and native `GPU_UPLOAD`). **RTX 20-series (Turing) and GPUs without Resizable BAR** are not supported out of the box; if you still want to test on a non-ReBAR GPU, add `LARP_PC_RENDER_SHARED=1` in the launcher's **Extra Env Vars** box to opt into the slower staged CPU→VRAM copy fallback (higher RAM/PCIe overhead).
 - **16 GB+ RAM** with **Windows Virtual Memory (Pagefile)** left on **System Managed** (or `32–64 GB` on SSD). Do **not** disable the pagefile on 16 GB systems.
 - **~6 GB free disk space** (for `native\render.pack`, pipeline cache, and runtimes).
 
@@ -152,6 +152,7 @@ Every Faye optimization can be disabled or tuned at runtime via environment vari
 | Batched `views` Sweep | `LARP_PC_VIEWS_SWEEP_OPT` | `1` | `0` |
 | Recorder Descriptor-Table Prefetch | `LARP_PC_PREFETCH_VIEWS` | `1` | `0` |
 | `ONE_ROW=64` RT Mirror View Bounds | `LARP_PC_ROWS_END` | `1` | `0` |
+| Non-ReBAR Staged Upload Fallback (RTX 20-series / ReBAR Off) | `LARP_PC_RENDER_SHARED` | unset (requires ReBAR) | `1` (opt-in staged CPU→VRAM copy; slower) |
 
 ---
 
@@ -172,7 +173,7 @@ No. Faye automatically applies DLSS Preset `K`, NVIDIA Reflex Boost, and a `2048
 No. On a brand-new install, building `native\render.pack` and compiling all graphics & compute pipelines typically takes **5–15 minutes once** depending on your CPU. The WPF **Shader & Pipeline Compilation** dialog shows live step progress, percentage, pipeline count / ETA, and a streaming monospace log. Let it finish completely — if you cancel or skip straight to Play, the game will compile missing pipelines live during gameplay and stutter heavily. Cancelling saves partial progress; subsequent runs resume and launches start in seconds once complete.
 
 **How do I check if Resizable BAR (ReBAR) is enabled?**
-Open **NVIDIA Control Panel → Help → System Information** and look for **Resizable BAR: Yes**. Faye works with ReBAR off (falling back to staged CPU→GPU uploads), but performs best with ReBAR + Above 4G Decoding enabled in BIOS.
+Open **NVIDIA Control Panel → Help → System Information** and look for **Resizable BAR: Yes**. Resizable BAR + Above 4G Decoding in BIOS is required by default for Native `GPU_UPLOAD`. On GPUs without ReBAR (such as stock RTX 20-series), add `LARP_PC_RENDER_SHARED=1` in the launcher's **Extra Env Vars** box to opt into the slower staged CPU→VRAM copy fallback.
 
 **My game crashes or stutters badly on 16 GB RAM.**
 Check **Windows Settings → System → About → Advanced system settings → Performance → Virtual Memory** and make sure the pagefile is **System Managed** (or at least `32–64 GB` on an NVMe SSD). Disabling or shrinking the pagefile on 16 GB RAM breaks `space` L0 spill headroom (`FAYE_SPILL_RAM_FLOOR_MB=512`). Also close heavy background browsers/apps before playing.
