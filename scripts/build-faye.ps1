@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Builds Faye v0.1.0 (Windows D3D12 Native — 6 GB RTX 20/30 Edition) without Tauri, Node, pnpm, or NSIS.
+Builds Faye v0.1.1 (Windows D3D12 Native — 6 GB RTX 20/30 Edition) without Tauri, Node, pnpm, or NSIS.
 .DESCRIPTION
 Builds the native workspace (`native/`: `tequila_native.dll` and `tequila-native.exe`) and the root CLI
 (`apps/larp`: `tequila.exe` with `--features native-pack`), targeting portable `x86-64-v3` (AVX2 + FMA)
@@ -22,13 +22,13 @@ Skip building the root CLI (`tequila.exe`). Useful for fast native-only iteratio
 .PARAMETER SkipNative
 Skip building `native/` (`tequila_native.dll` and `tequila-native.exe`).
 .PARAMETER Stage
-Copy built binaries, launcher (`Faye.cmd`, `scripts\faye*.ps1`), docs (`README.md`, `LICENSE`, `ATTRIBUTION.md`),
+Copy built binaries, launcher (`Faye.cmd`, `scripts\faye*.ps1`, `scripts\faye-hidden.vbs`), docs (`README.md`, `LICENSE`, `ATTRIBUTION.md`),
 `D3D12Core.dll`, and any available DLSS/REBLUR DLLs into `<repo>\dist\faye` (preserving existing `render.pack`).
 .PARAMETER Package
 Create a clean, redistributable `dist\faye-v<Version>-win64.zip` and `dist\SHA256SUMS.txt` containing ONLY
-the 10 redistributable Faye files (excluding proprietary DLLs, shader packs, and local user configs).
+the 11 redistributable Faye files (excluding proprietary DLLs, shader packs, and local user configs).
 .PARAMETER Version
-Release version tag used for `-Package` archive naming (defaults to `0.1.0`).
+Release version tag used for `-Package` archive naming (defaults to `0.1.1`).
 .EXAMPLE
 .\scripts\build-faye.ps1 -Lto thin -Stage
 .EXAMPLE
@@ -44,7 +44,7 @@ param(
     [string]$Cpu = 'x86-64-v3',
     [string]$D3D12Core = $env:TEQUILA_D3D12CORE,
     [string]$PipelineList = $env:TEQUILA_NATIVE_LIST,
-    [string]$Version = '0.1.0',
+    [string]$Version = '0.1.1',
     [switch]$SkipCli,
     [switch]$SkipNative,
     [switch]$BundleNative,
@@ -410,6 +410,7 @@ if ($Stage) {
         @((Join-Path $RepoRoot 'Faye.cmd'), (Join-Path $stageDir 'Faye.cmd')),
         @((Join-Path $RepoRoot 'scripts\faye.ps1'), (Join-Path $stageScripts 'faye.ps1')),
         @((Join-Path $RepoRoot 'scripts\faye-launcher.ps1'), (Join-Path $stageScripts 'faye-launcher.ps1')),
+        @((Join-Path $RepoRoot 'scripts\faye-hidden.vbs'), (Join-Path $stageScripts 'faye-hidden.vbs')),
         @((Join-Path $RepoRoot 'README.md'), (Join-Path $stageDir 'README.md')),
         @((Join-Path $RepoRoot 'README.txt'), (Join-Path $stageDir 'README.txt')),
         @((Join-Path $RepoRoot 'LICENSE'), (Join-Path $stageDir 'LICENSE')),
@@ -477,6 +478,7 @@ if ($Package) {
         @{ Rel = 'native\tequila-native.exe'; Src = (& $resolveFirst @((Join-Path $stageDir 'native\tequila-native.exe'), (Join-Path $NativeOutput 'tequila-native.exe')) 'native\tequila-native.exe') }
         @{ Rel = 'scripts\faye.ps1';          Src = (& $resolveFirst @((Join-Path $RepoRoot 'scripts\faye.ps1'), (Join-Path $stageDir 'scripts\faye.ps1')) 'scripts\faye.ps1') }
         @{ Rel = 'scripts\faye-launcher.ps1'; Src = (& $resolveFirst @((Join-Path $RepoRoot 'scripts\faye-launcher.ps1'), (Join-Path $stageDir 'scripts\faye-launcher.ps1')) 'scripts\faye-launcher.ps1') }
+        @{ Rel = 'scripts\faye-hidden.vbs';   Src = (& $resolveFirst @((Join-Path $RepoRoot 'scripts\faye-hidden.vbs'), (Join-Path $stageDir 'scripts\faye-hidden.vbs')) 'scripts\faye-hidden.vbs') }
         @{ Rel = 'README.md';                 Src = (& $resolveFirst @((Join-Path $RepoRoot 'README.md'), (Join-Path $stageDir 'README.md')) 'README.md') }
         @{ Rel = 'README.txt';                Src = (& $resolveFirst @((Join-Path $RepoRoot 'README.txt'), (Join-Path $stageDir 'README.txt')) 'README.txt') }
         @{ Rel = 'LICENSE';                   Src = (& $resolveFirst @((Join-Path $RepoRoot 'LICENSE'), (Join-Path $stageDir 'LICENSE')) 'LICENSE') }

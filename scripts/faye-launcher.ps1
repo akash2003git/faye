@@ -1,13 +1,13 @@
 ﻿<#
 .SYNOPSIS
-Faye v0.1.0 — Plain, ultra-light native Windows WPF launcher for Windows D3D12 Native compatibility layer.
+Faye v0.1.1 — Plain, ultra-light native Windows WPF launcher for Windows D3D12 Native compatibility layer.
 .DESCRIPTION
-Zero-bloat native WPF launcher (<15 MB RAM while open) for Faye v0.1.0.
+Zero-bloat native WPF launcher (<15 MB RAM while open) for Faye v0.1.1.
 Organizes Launch & Settings, official SHA-256-verified Runtime downloads, and a 9-point
 system/runtime Health Check into three clean dark-slate tabs, persists user settings in `faye.ini`,
-and dispatches `scripts\faye.ps1` for Play and Precompile Shaders.
+and dispatches `scripts\faye.ps1` silently for Play and Precompile Shaders.
 .PARAMETER ValidateOnly
-Parses the XAML and instantiates the WPF Window (all 3 tabs and controls) without displaying it.
+Parses the XAML and instantiates both the WPF Window and the Shader Compilation Dialog (all named items) without displaying them.
 .PARAMETER HealthCheck
 Runs the 9-point readiness & diagnostics check in the console and exits cleanly.
 #>
@@ -26,7 +26,12 @@ function Quote-Arg([string]$s) {
 $RootDir = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $FayeCli = Join-Path $PSScriptRoot 'faye.ps1'
 $IniPath = Join-Path $RootDir 'faye.ini'
-$LogDir  = Join-Path $env:LOCALAPPDATA 'faye\logs'
+$FayeRoot = Join-Path $env:LOCALAPPDATA 'faye'
+$FayeDataDir = Join-Path $FayeRoot 'data'
+$FayeCacheDir = Join-Path $FayeRoot 'cache'
+$FayeDxCacheDir = Join-Path $FayeRoot 'dxcache'
+$FayeSavesDir = Join-Path $FayeDataDir '7952987A\saves'
+$LogDir  = Join-Path $FayeRoot 'logs'
 
 function Resolve-RuntimeBase {
     $staged = Join-Path $RootDir 'dist\faye'
@@ -52,7 +57,7 @@ function Read-FayeIni([string]$Path) {
 
 function Write-FayeIni([string]$Path, [hashtable]$Values) {
     $lines = @(
-        '# Faye v0.1.0 local user settings (not committed to git)',
+        '# Faye v0.1.1 local user settings (not committed to git)',
         "GameDir=$($Values.GameDir)",
         "Fps=$($Values.Fps)",
         "Denoiser=$($Values.Denoiser)",
@@ -379,7 +384,7 @@ function Invoke-FayeHealthCheck([string]$BaseDir, [string]$GameDir) {
 
 function Format-SanitizedHealthReport($Report, [string]$BaseDir) {
     $lines = New-Object System.Collections.ArrayList
-    [void]$lines.Add('=== Faye v0.1.0 Health Check Report (Sanitized) ===')
+    [void]$lines.Add('=== Faye v0.1.1 Health Check Report (Sanitized) ===')
     [void]$lines.Add("Summary : $($Report.Summary)")
     [void]$lines.Add("Hardware: $($Report.Hardware.Summary)")
     [void]$lines.Add('')
@@ -414,7 +419,11 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threadin
     $psExe = (Get-Process -Id $PID).Path
     $argList = @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Quote-Arg $PSCommandPath))
     if ($ValidateOnly) { $argList += '-ValidateOnly' }
-    $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow:$ValidateOnly
+    if ($ValidateOnly) {
+        $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow
+    } else {
+        $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -WindowStyle Hidden
+    }
     exit $proc.ExitCode
 }
 
@@ -427,8 +436,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Faye v0.1.0 — Windows D3D12 Native"
-        Width="740" Height="630" MinWidth="700" MinHeight="580"
+        Title="Faye v0.1.1 — Windows D3D12 Native"
+        Width="760" Height="660" MinWidth="720" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanMinimize"
         Background="#14151A" Foreground="#F4F4F6"
@@ -530,7 +539,7 @@ $xaml = @'
             <StackPanel Grid.Column="0">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="FAYE" FontSize="21" FontWeight="Bold" Foreground="#F4F4F6"/>
-                    <TextBlock Text="v0.1.0" FontSize="12.5" FontWeight="SemiBold" Foreground="#A855F7" Margin="8,5,0,0"/>
+                    <TextBlock Text="v0.1.1" FontSize="12.5" FontWeight="SemiBold" Foreground="#A855F7" Margin="8,5,0,0"/>
                 </StackPanel>
                 <TextBlock Text="Windows D3D12 Native — 6 GB RTX 20/30 Edition" FontSize="11.5" Foreground="#A6ADBE"/>
             </StackPanel>
@@ -548,6 +557,7 @@ $xaml = @'
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
@@ -625,21 +635,34 @@ $xaml = @'
                             </Grid>
                         </Border>
 
-                        <!-- Action Bar -->
-                        <Grid Grid.Row="4">
+                        <!-- Data & Tools Row -->
+                        <Grid Grid.Row="4" Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" x:Name="BtnImportSaves" Content="Import Saves" Style="{StaticResource SmallButton}" Margin="0,0,6,0"/>
+                            <Button Grid.Column="1" x:Name="BtnClearShaderCache" Content="Clear Shader Cache" Style="{StaticResource SmallButton}" Margin="0,0,6,0"/>
+                            <Button Grid.Column="2" x:Name="BtnOpenData" Content="Open Data Folder" Style="{StaticResource SmallButton}" Margin="0,0,6,0"/>
+                            <Button Grid.Column="3" x:Name="BtnLogs" Content="Open Logs" Style="{StaticResource SmallButton}"/>
+                        </Grid>
+
+                        <!-- Action Bar -->
+                        <Grid Grid.Row="5">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <Button Grid.Column="0" x:Name="BtnPrecompile" Content="Precompile Shaders" Style="{StaticResource SecondaryButton}" Margin="0,0,6,0"/>
-                            <Button Grid.Column="1" x:Name="BtnLogs" Content="Open Logs" Style="{StaticResource SecondaryButton}" Margin="0,0,6,0"/>
-                            <Button Grid.Column="2" x:Name="BtnSave" Content="Save Settings" Style="{StaticResource SecondaryButton}" Margin="0,0,6,0"/>
-                            <Button Grid.Column="3" x:Name="BtnResetDefaults" Content="Reset Defaults" Style="{StaticResource SecondaryButton}"/>
-                            <Button Grid.Column="5" x:Name="BtnPlay" Content="Play" Style="{StaticResource AccentButton}"/>
+                            <Button Grid.Column="0" x:Name="BtnPrecompile" Content="Precompile Shaders" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                            <Button Grid.Column="1" x:Name="BtnSave" Content="Save Settings" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                            <Button Grid.Column="2" x:Name="BtnResetDefaults" Content="Reset Defaults" Style="{StaticResource SecondaryButton}"/>
+                            <Button Grid.Column="4" x:Name="BtnPlay" Content="Play" Style="{StaticResource AccentButton}"/>
                         </Grid>
                     </Grid>
                 </Border>
@@ -710,8 +733,82 @@ $xaml = @'
 </Window>
 '@
 
+$compileXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Name="DlgCompile"
+        Title="Faye v0.1.1 — Shader &amp; Pipeline Compilation"
+        Width="820" Height="560" MinWidth="700" MinHeight="440"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResize"
+        ShowInTaskbar="False"
+        Background="#14151A" Foreground="#F4F4F6"
+        FontFamily="Segoe UI">
+    <Window.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#F4F4F6"/>
+        </Style>
+        <Style x:Key="DialogButton" TargetType="Button">
+            <Setter Property="Background" Value="#1D202B"/>
+            <Setter Property="Foreground" Value="#F4F4F6"/>
+            <Setter Property="BorderBrush" Value="#2D3244"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="16,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style x:Key="DialogAccentButton" TargetType="Button">
+            <Setter Property="Background" Value="#A855F7"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#A855F7"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="16,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style TargetType="ProgressBar">
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="Foreground" Value="#A855F7"/>
+            <Setter Property="Background" Value="#191B24"/>
+            <Setter Property="BorderBrush" Value="#2D3244"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" x:Name="TxtCompileStep" Text="Preparing..." FontSize="14" FontWeight="SemiBold" Foreground="#F4F4F6" Margin="0,0,0,9"/>
+        <ProgressBar Grid.Row="1" x:Name="PbarCompile" Minimum="0" Maximum="100" Value="0" IsIndeterminate="True" Margin="0,0,0,7"/>
+        <TextBlock Grid.Row="2" x:Name="TxtCompileCount" Text="Preparing..." FontSize="12.5" Foreground="#C8CEDE" Margin="0,0,0,4"/>
+        <TextBlock Grid.Row="3" x:Name="TxtCompileDoing" Text="" FontSize="11.5" Foreground="#A6ADBE" TextWrapping="Wrap" Margin="0,0,0,10"/>
+        <Border Grid.Row="4" Background="#0F1015" BorderBrush="#2D3244" BorderThickness="1" CornerRadius="5" Padding="2">
+            <TextBox x:Name="TxtCompileLog" IsReadOnly="True" FontFamily="Consolas" FontSize="11.5"
+                     Background="#0F1015" Foreground="#C8CEDE" BorderThickness="0"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                     TextWrapping="NoWrap" AcceptsReturn="True" IsUndoEnabled="False"
+                     Padding="6,4"/>
+        </Border>
+        <Grid Grid.Row="5" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" x:Name="TxtCompileStatus" Text="Starting compiler..." FontSize="11.5" Foreground="#A6ADBE" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
+            <Button Grid.Column="1" x:Name="BtnCompileCancel" Content="Cancel" Style="{StaticResource DialogAccentButton}" MinWidth="100"/>
+        </Grid>
+    </Grid>
+</Window>
+'@
+
 $reader = [System.Xml.XmlNodeReader]::new([xml]$xaml)
 $window = [System.Windows.Markup.XamlReader]::Load($reader)
+$compileReader = [System.Xml.XmlNodeReader]::new([xml]$compileXaml)
+$compileDialog = [System.Windows.Markup.XamlReader]::Load($compileReader)
 
 $MainTabs            = $window.FindName('MainTabs')
 $TabLaunch           = $window.FindName('TabLaunch')
@@ -733,6 +830,9 @@ $CmbTexHeap          = $window.FindName('CmbTexHeap')
 $ChkSteadyGI         = $window.FindName('ChkSteadyGI')
 $TxtExtraEnv         = $window.FindName('TxtExtraEnv')
 $BtnPrecompile       = $window.FindName('BtnPrecompile')
+$BtnImportSaves      = $window.FindName('BtnImportSaves')
+$BtnClearShaderCache = $window.FindName('BtnClearShaderCache')
+$BtnOpenData         = $window.FindName('BtnOpenData')
 $BtnLogs             = $window.FindName('BtnLogs')
 $BtnSave             = $window.FindName('BtnSave')
 $BtnResetDefaults    = $window.FindName('BtnResetDefaults')
@@ -746,6 +846,16 @@ $BtnRunHealth        = $window.FindName('BtnRunHealth')
 $BtnCopyHealth       = $window.FindName('BtnCopyHealth')
 $PnlHealth           = $window.FindName('PnlHealth')
 $TxtStatus           = $window.FindName('TxtStatus')
+
+$DlgCompileRoot      = $compileDialog.FindName('DlgCompile')
+if ($null -eq $DlgCompileRoot) { $DlgCompileRoot = $compileDialog }
+$TxtCompileStep      = $compileDialog.FindName('TxtCompileStep')
+$PbarCompile         = $compileDialog.FindName('PbarCompile')
+$TxtCompileCount     = $compileDialog.FindName('TxtCompileCount')
+$TxtCompileDoing     = $compileDialog.FindName('TxtCompileDoing')
+$TxtCompileLog       = $compileDialog.FindName('TxtCompileLog')
+$TxtCompileStatus    = $compileDialog.FindName('TxtCompileStatus')
+$BtnCompileCancel    = $compileDialog.FindName('BtnCompileCancel')
 
 $bc           = [System.Windows.Media.BrushConverter]::new()
 $brushOk      = $bc.ConvertFromString('#4ADE80')
@@ -761,6 +871,25 @@ $brushSubtle  = $bc.ConvertFromString('#6E768A')
 $script:DownloadActive = $false
 $script:LastHealthReport = $null
 $script:RuntimeButtons = New-Object System.Collections.ArrayList
+
+$script:CompileRunning = $false
+$script:CompileFinished = $false
+$script:CompileProc = $null
+$script:CompileQueue = $null
+$script:CompileReaders = @()
+$script:CompileTimer = $null
+$script:CompileLogLines = New-Object System.Collections.ArrayList
+$script:CompileEmbedDir = $null
+$script:CompileCancelRequested = $false
+$script:CompileCancelRequestedAt = $null
+$script:CompileCancelKilled = $false
+$script:CompileStateSeen = $false
+
+$script:PlayProc = $null
+$script:PlayQueue = $null
+$script:PlayReaders = @()
+$script:PlayTimer = $null
+$script:PlayTail = New-Object System.Collections.ArrayList
 
 function Select-ComboByTag($Combo, [string]$TagValue) {
     for ($i = 0; $i -lt $Combo.Items.Count; $i++) {
@@ -837,7 +966,7 @@ function Start-RuntimeDownload([object[]]$Entries) {
             param([string]$url, [string]$destPart)
             $wc = New-Object System.Net.WebClient
             try {
-                $wc.Headers.Add('User-Agent', 'Faye-Launcher/0.1.0')
+                $wc.Headers.Add('User-Agent', 'Faye-Launcher/0.1.1')
                 $wc.DownloadFile($url, $destPart)
             } finally {
                 $wc.Dispose()
@@ -1142,6 +1271,633 @@ function Refresh-AllViews {
     Refresh-HealthTab
 }
 
+function Join-WinProcessArgs([string[]]$ArgList) {
+    $parts = New-Object System.Collections.ArrayList
+    foreach ($a in $ArgList) {
+        if ($null -eq $a) { [void]$parts.Add('""'); continue }
+        $s = [string]$a
+        if ($s.Length -eq 0) { [void]$parts.Add('""'); continue }
+        if ($s -notmatch '[\s"]') { [void]$parts.Add($s); continue }
+        $escaped = $s -replace '(\\*)"', '$1$1\"'
+        $escaped = $escaped -replace '(\\+)$', '$1$1'
+        [void]$parts.Add('"' + $escaped + '"')
+    }
+    return ($parts -join ' ')
+}
+
+function Get-ExtraEnvMap([string]$ExtraEnv) {
+    $map = @{}
+    if (-not $ExtraEnv) { return $map }
+    foreach ($pair in ($ExtraEnv -split ';')) {
+        $trimmed = $pair.Trim()
+        if (-not $trimmed) { continue }
+        $eq = $trimmed.IndexOf('=')
+        if ($eq -gt 0) {
+            $map[$trimmed.Substring(0, $eq).Trim()] = $trimmed.Substring($eq + 1).Trim()
+        }
+    }
+    return $map
+}
+
+function New-FayeProcessStartInfo([string]$FileName, [string[]]$ArgList, [hashtable]$EnvOverrides) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.Arguments = (Join-WinProcessArgs $ArgList)
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $false
+    $psi.WorkingDirectory = $RootDir
+    if ($EnvOverrides) {
+        foreach ($k in $EnvOverrides.Keys) {
+            if ($null -eq $EnvOverrides[$k]) {
+                if ($psi.EnvironmentVariables.ContainsKey([string]$k)) { $psi.EnvironmentVariables.Remove([string]$k) }
+            } else {
+                $psi.EnvironmentVariables[[string]$k] = [string]$EnvOverrides[$k]
+            }
+        }
+    }
+    return $psi
+}
+
+function Start-FayeStreamReader($Reader, $Queue, [int]$MaxQueued = 2000) {
+    $rs = [powershell]::Create()
+    $sb = {
+        param($InReader, $Q, $Cap)
+        try {
+            while ($true) {
+                $line = $InReader.ReadLine()
+                if ($null -eq $line) { break }
+                [void]$Q.Enqueue($line)
+                $dropped = $null
+                while ($Q.Count -gt $Cap) {
+                    if (-not $Q.TryDequeue([ref]$dropped)) { break }
+                }
+            }
+        } catch { }
+    }
+    [void]$rs.AddScript($sb)
+    [void]$rs.AddArgument($Reader)
+    [void]$rs.AddArgument($Queue)
+    [void]$rs.AddArgument($MaxQueued)
+    $handle = $rs.BeginInvoke()
+    return [pscustomobject]@{ PowerShell = $rs; Handle = $handle }
+}
+
+function Stop-FayeReaders($Readers) {
+    if (-not $Readers) { return }
+    foreach ($r in $Readers) {
+        if ($null -eq $r) { continue }
+        try {
+            if ($r.Handle -and $r.Handle.AsyncWaitHandle) {
+                [void]$r.Handle.AsyncWaitHandle.WaitOne(1000)
+            }
+            if ($r.Handle) { $null = $r.PowerShell.EndInvoke($r.Handle) }
+        } catch { }
+        try { $r.PowerShell.Dispose() } catch { }
+    }
+}
+
+function Receive-FayeQueuedLines($Queue, $LineList, [int]$MaxLines) {
+    if ($null -eq $Queue) { return $false }
+    $changed = $false
+    $line = $null
+    while ($Queue.TryDequeue([ref]$line)) {
+        $changed = $true
+        [void]$LineList.Add([string]$line)
+    }
+    while ($LineList.Count -gt $MaxLines) {
+        $LineList.RemoveAt(0)
+    }
+    return $changed
+}
+
+function Stop-FayeProcessTree([int]$ProcessId) {
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'taskkill.exe'
+        $psi.Arguments = "/PID $ProcessId /T /F"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        if ($p) {
+            try { $null = $p.StandardOutput.ReadToEnd() } catch { }
+            try { $null = $p.StandardError.ReadToEnd() } catch { }
+            [void]$p.WaitForExit(3000)
+            $p.Dispose()
+        }
+    } catch { }
+}
+
+function Request-FayeCompileCancel {
+    if ($script:CompileFinished -or $script:CompileCancelRequested) { return }
+    if (-not $script:CompileProc) { return }
+    $script:CompileCancelRequested = $true
+    $script:CompileCancelRequestedAt = [DateTime]::UtcNow
+    if ($script:CompileEmbedDir) {
+        try {
+            [System.IO.File]::WriteAllText((Join-Path $script:CompileEmbedDir 'action.txt'), 'quit')
+        } catch { }
+    }
+    $script:BtnCompileCancel.IsEnabled = $false
+    $script:BtnCompileCancel.Content = 'Cancelling...'
+    $script:TxtCompileStatus.Text = 'Cancelling — asking the compiler to stop cleanly and save partial progress...'
+    $script:TxtCompileStatus.Foreground = $brushWarn
+}
+
+function Update-FayeCompileDialog {
+    if ($script:CompileFinished) { return }
+    $logChanged = Receive-FayeQueuedLines $script:CompileQueue $script:CompileLogLines 400
+    if ($logChanged) {
+        if (-not $script:CompileStateSeen) {
+            for ($i = $script:CompileLogLines.Count - 1; $i -ge 0 -and $i -ge ($script:CompileLogLines.Count - 12); $i--) {
+                $lineText = [string]$script:CompileLogLines[$i]
+                if ($lineText -match 'PROGRESS .*?\(step\s+(\d+)\s+of\s+(\d+)\).*?(\d+)\s*%') {
+                    $pct = [int]$Matches[3]
+                    $script:TxtCompileStep.Text = "Step $($Matches[1]) of $($Matches[2])"
+                    $script:TxtCompileCount.Text = "$pct %"
+                    $script:PbarCompile.IsIndeterminate = $false
+                    $script:PbarCompile.Value = $pct
+                    break
+                } elseif ($lineText -match 'PROGRESS .*?(\d+)\s*%') {
+                    $pct = [int]$Matches[1]
+                    $script:TxtCompileStep.Text = 'Compiling shaders & pipelines'
+                    $script:TxtCompileCount.Text = "$pct %"
+                    $script:PbarCompile.IsIndeterminate = $false
+                    $script:PbarCompile.Value = $pct
+                    break
+                }
+            }
+        }
+        $script:TxtCompileLog.Text = ($script:CompileLogLines -join "`r`n")
+        $script:TxtCompileLog.ScrollToEnd()
+    }
+
+    if ($script:CompileEmbedDir) {
+        $statePath = Join-Path $script:CompileEmbedDir 'state.json'
+        if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+            try {
+                $raw = [System.IO.File]::ReadAllText($statePath)
+                if ($raw) {
+                    $st = $raw | ConvertFrom-Json
+                    $script:CompileStateSeen = $true
+                    if ($null -ne $st.stepLine -and [string]$st.stepLine) { $script:TxtCompileStep.Text = [string]$st.stepLine }
+                    if ($null -ne $st.countLine -and [string]$st.countLine) { $script:TxtCompileCount.Text = [string]$st.countLine }
+                    if ($null -ne $st.doingLine) { $script:TxtCompileDoing.Text = [string]$st.doingLine }
+                    $ind = $false
+                    if ($st.indeterminate -eq $true) { $ind = $true }
+                    $script:PbarCompile.IsIndeterminate = $ind
+                    if (-not $ind) {
+                        $pct = 0.0
+                        try { $pct = [double]$st.percent } catch { $pct = 0.0 }
+                        if ($pct -lt 0) { $pct = 0 } elseif ($pct -gt 100) { $pct = 100 }
+                        $script:PbarCompile.Value = $pct
+                    }
+                }
+            } catch { }
+        }
+    }
+
+    if ($script:CompileCancelRequested -and -not $script:CompileCancelKilled -and $script:CompileProc) {
+        if ($script:CompileCancelRequestedAt) {
+            $elapsed = ([DateTime]::UtcNow - $script:CompileCancelRequestedAt).TotalSeconds
+            if ($elapsed -ge 5.0 -and -not $script:CompileProc.HasExited) {
+                $script:CompileCancelKilled = $true
+                try { Stop-FayeProcessTree $script:CompileProc.Id } catch { }
+            }
+        }
+    }
+
+    if ($script:CompileProc -and $script:CompileProc.HasExited) {
+        if ($script:CompileTimer) {
+            try { $script:CompileTimer.Stop() } catch { }
+            $script:CompileTimer = $null
+        }
+        $code = 0
+        try { $code = $script:CompileProc.ExitCode } catch { $code = 1 }
+        foreach ($r in $script:CompileReaders) {
+            try {
+                if ($r.Handle -and $r.Handle.AsyncWaitHandle) { [void]$r.Handle.AsyncWaitHandle.WaitOne(300) }
+            } catch { }
+        }
+        if (Receive-FayeQueuedLines $script:CompileQueue $script:CompileLogLines 400) {
+            $script:TxtCompileLog.Text = ($script:CompileLogLines -join "`r`n")
+            $script:TxtCompileLog.ScrollToEnd()
+        }
+        Stop-FayeReaders $script:CompileReaders
+        $script:CompileReaders = @()
+        try { $script:CompileProc.Dispose() } catch { }
+        $script:CompileProc = $null
+        $script:CompileQueue = $null
+        if ($script:CompileEmbedDir) {
+            try { Remove-Item -LiteralPath $script:CompileEmbedDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+            $script:CompileEmbedDir = $null
+        }
+        $script:CompileRunning = $false
+        $script:CompileFinished = $true
+
+        $script:PbarCompile.IsIndeterminate = $false
+        if ($script:CompileCancelRequested) {
+            $script:TxtCompileStep.Text = 'Cancelled'
+            $script:TxtCompileStatus.Text = 'Cancelled — partial shader and pipeline progress was saved.'
+            $script:TxtCompileStatus.Foreground = $brushWarn
+            $script:TxtCompileDoing.Text = ''
+            $script:TxtStatus.Text = 'Shader precompile cancelled — partial progress saved.'
+        } elseif ($code -eq 0) {
+            $script:PbarCompile.Value = 100
+            $script:TxtCompileStep.Text = 'Complete'
+            $script:TxtCompileCount.Text = '100%'
+            $script:TxtCompileDoing.Text = ''
+            $script:TxtCompileStatus.Text = 'Complete — shader pack and pipelines are ready.'
+            $script:TxtCompileStatus.Foreground = $brushOk
+            $script:TxtStatus.Text = 'Shader & pipeline precompile complete.'
+        } else {
+            $script:TxtCompileStep.Text = 'Failed'
+            $script:TxtCompileStatus.Text = "Failed (exit code $code) — see log above."
+            $script:TxtCompileStatus.Foreground = $brushFail
+            $script:TxtStatus.Text = "Shader precompile failed (exit code $code)."
+        }
+        $script:BtnCompileCancel.Content = 'Close'
+        $script:BtnCompileCancel.IsEnabled = $true
+        try { $script:BtnCompileCancel.Style = $script:CompileDialog.FindResource('DialogButton') } catch { }
+        try { Refresh-HealthTab } catch { }
+    }
+}
+
+function Start-FayePrecompile {
+    if ($script:CompileRunning) { return }
+    $vals = Get-CurrentValues
+    if (-not $vals.GameDir -or -not (Test-Path -LiteralPath (Join-Path $vals.GameDir 'game_scarlett_master.exe') -PathType Leaf)) {
+        [System.Windows.MessageBox]::Show(
+            "game_scarlett_master.exe was not found in:`n`n$($vals.GameDir)`n`nPlease select your Xbox v1.0.2.1 game folder first.",
+            'Faye v0.1.1 — Game Folder Required',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+        return
+    }
+    Write-FayeIni $IniPath $vals
+    $psExe = (Get-Process -Id $PID).Path
+    $cliArgs = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass',
+        '-File', $FayeCli,
+        'precompile',
+        '-GameDir', $vals.GameDir,
+        '-Fps', $vals.Fps,
+        '-Denoiser', $vals.Denoiser,
+        '-TextureHeapMb', $vals.TextureHeapMb
+    )
+    if ($vals.SteadyGI -eq '1') { $cliArgs += '-SteadyGI' }
+
+    $embedDir = Join-Path ([System.IO.Path]::GetTempPath()) ('faye-prep-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force -Path $embedDir | Out-Null
+    } catch {
+        [System.Windows.MessageBox]::Show("Could not create temporary compiler state folder:`n`n$embedDir`n`n$($_.Exception.Message)", 'Faye v0.1.1 — Precompile Failed', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
+        return
+    }
+    $envMap = Get-ExtraEnvMap $vals.ExtraEnv
+    $envMap['TEQUILA_NATIVE_EMBED_DIR'] = $embedDir
+    $psi = New-FayeProcessStartInfo $psExe $cliArgs $envMap
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+    } catch {
+        try { Remove-Item -LiteralPath $embedDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        [System.Windows.MessageBox]::Show("Could not start the shader compiler:`n`n$($_.Exception.Message)", 'Faye v0.1.1 — Precompile Failed', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
+        $TxtStatus.Text = 'Failed to start shader compiler.'
+        return
+    }
+
+    $script:CompileEmbedDir = $embedDir
+    $script:CompileProc = $proc
+    $script:CompileQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $script:CompileLogLines = New-Object System.Collections.ArrayList
+    $script:CompileRunning = $true
+    $script:CompileFinished = $false
+    $script:CompileCancelRequested = $false
+    $script:CompileCancelRequestedAt = $null
+    $script:CompileCancelKilled = $false
+    $script:CompileStateSeen = $false
+    $script:CompileReaders = @(
+        (Start-FayeStreamReader $proc.StandardOutput $script:CompileQueue 4000),
+        (Start-FayeStreamReader $proc.StandardError $script:CompileQueue 4000)
+    )
+
+    $script:TxtCompileStep.Text = 'Preparing...'
+    $script:PbarCompile.IsIndeterminate = $true
+    $script:PbarCompile.Value = 0
+    $script:TxtCompileCount.Text = 'Preparing...'
+    $script:TxtCompileDoing.Text = ''
+    $script:TxtCompileLog.Text = ''
+    $script:TxtCompileStatus.Text = 'Starting shader compiler...'
+    $script:TxtCompileStatus.Foreground = $brushMuted
+    $script:BtnCompileCancel.Content = 'Cancel'
+    $script:BtnCompileCancel.IsEnabled = $true
+    try { $script:BtnCompileCancel.Style = $script:CompileDialog.FindResource('DialogAccentButton') } catch { }
+
+    if ($script:CompileTimer) { try { $script:CompileTimer.Stop() } catch { } }
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(200)
+    $timer.Add_Tick({ Update-FayeCompileDialog })
+    $script:CompileTimer = $timer
+    $timer.Start()
+
+    $script:CompileDialog.Owner = $window
+    $script:CompileDialog.ShowDialog() | Out-Null
+}
+
+function Start-FayePlay {
+    if ($script:PlayProc -and -not $script:PlayProc.HasExited) {
+        [System.Windows.MessageBox]::Show(
+            "Faye is already running. Close the game before launching again.",
+            'Faye v0.1.1 — Already Running',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Information
+        ) | Out-Null
+        return
+    }
+    $vals = Get-CurrentValues
+    if (-not $vals.GameDir -or -not (Test-Path -LiteralPath (Join-Path $vals.GameDir 'game_scarlett_master.exe') -PathType Leaf)) {
+        [System.Windows.MessageBox]::Show(
+            "game_scarlett_master.exe was not found in:`n`n$($vals.GameDir)`n`nPlease select your Xbox v1.0.2.1 game folder first.",
+            'Faye v0.1.1 — Game Folder Required',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+        return
+    }
+    Write-FayeIni $IniPath $vals
+    $psExe = (Get-Process -Id $PID).Path
+    $cliArgs = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass',
+        '-File', $FayeCli,
+        'play',
+        '-GameDir', $vals.GameDir,
+        '-Fps', $vals.Fps,
+        '-Denoiser', $vals.Denoiser,
+        '-TextureHeapMb', $vals.TextureHeapMb
+    )
+    if ($vals.SteadyGI -eq '1') { $cliArgs += '-SteadyGI' }
+    $envMap = Get-ExtraEnvMap $vals.ExtraEnv
+    $psi = New-FayeProcessStartInfo $psExe $cliArgs $envMap
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+    } catch {
+        [System.Windows.MessageBox]::Show(
+            "Could not start Faye:`n`n$($_.Exception.Message)",
+            'Faye v0.1.1 — Launch Failed',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Error
+        ) | Out-Null
+        $TxtStatus.Text = "Launch failed: $($_.Exception.Message)"
+        return
+    }
+
+    if ($script:PlayTimer) { try { $script:PlayTimer.Stop() } catch { } }
+    if ($script:PlayProc) {
+        Stop-FayeReaders $script:PlayReaders
+        try { $script:PlayProc.Dispose() } catch { }
+    }
+    $script:PlayProc = $proc
+    $script:PlayQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $script:PlayTail = New-Object System.Collections.ArrayList
+    $script:PlayReaders = @(
+        (Start-FayeStreamReader $proc.StandardOutput $script:PlayQueue 2000),
+        (Start-FayeStreamReader $proc.StandardError $script:PlayQueue 2000)
+    )
+
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $timer.Add_Tick({
+        [void](Receive-FayeQueuedLines $script:PlayQueue $script:PlayTail 30)
+        if ($script:PlayProc -and $script:PlayProc.HasExited) {
+            if ($script:PlayTimer) {
+                try { $script:PlayTimer.Stop() } catch { }
+                $script:PlayTimer = $null
+            }
+            foreach ($r in $script:PlayReaders) {
+                try {
+                    if ($r.Handle -and $r.Handle.AsyncWaitHandle) { [void]$r.Handle.AsyncWaitHandle.WaitOne(300) }
+                } catch { }
+            }
+            [void](Receive-FayeQueuedLines $script:PlayQueue $script:PlayTail 30)
+            $code = 0
+            try { $code = $script:PlayProc.ExitCode } catch { $code = 1 }
+            $tail = ''
+            if ($script:PlayTail.Count -gt 0) {
+                $tail = ($script:PlayTail -join "`r`n")
+            }
+            Stop-FayeReaders $script:PlayReaders
+            $script:PlayReaders = @()
+            try { $script:PlayProc.Dispose() } catch { }
+            $script:PlayProc = $null
+            $script:PlayQueue = $null
+            if ($code -ne 0) {
+                $msg = "Faye exited with code $code."
+                if ($tail) { $msg += "`n`nLast output:`n$tail" }
+                [System.Windows.MessageBox]::Show(
+                    $msg,
+                    'Faye v0.1.1 — Launch Error',
+                    [System.Windows.MessageBoxButton]::OK,
+                    [System.Windows.MessageBoxImage]::Error
+                ) | Out-Null
+                $TxtStatus.Text = "Faye exited with code $code — see error dialog / Open Logs."
+            } else {
+                $TxtStatus.Text = 'Faye session ended (exit code 0).'
+            }
+        }
+    })
+    $script:PlayTimer = $timer
+    $timer.Start()
+    $TxtStatus.Text = "Launched Faye (play, FPS=$($vals.Fps), denoiser=$($vals.Denoiser)) — no console window."
+}
+
+function Import-FayeSaves {
+    $dest = $FayeSavesDir
+    $legacy = Join-Path $env:LOCALAPPDATA 'larp\data\7952987A\saves'
+    $source = $null
+    $legacyCount = 0
+    if (Test-Path -LiteralPath $legacy -PathType Container) {
+        $legacyCount = @(Get-ChildItem -LiteralPath $legacy -File -Recurse -Force -ErrorAction SilentlyContinue).Count
+    }
+    if ($legacyCount -gt 0) {
+        $ans = [System.Windows.MessageBox]::Show(
+            "Legacy saves were found at:`n$legacy`n`nYes = Import these legacy saves`nNo = Choose another folder`nCancel = Abort",
+            'Faye v0.1.1 — Import Saves',
+            [System.Windows.MessageBoxButton]::YesNoCancel,
+            [System.Windows.MessageBoxImage]::Question
+        )
+        if ($ans -eq [System.Windows.MessageBoxResult]::Cancel) {
+            $TxtStatus.Text = 'Import Saves cancelled.'
+            return
+        }
+        if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+            $source = $legacy
+        }
+    }
+    if (-not $source) {
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = 'Select a save folder (or a folder containing 7952987A\saves or saves)'
+        if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+            $TxtStatus.Text = 'Import Saves cancelled.'
+            return
+        }
+        $source = $dlg.SelectedPath
+    }
+
+    # Auto-un-nest selected folders that contain 7952987A\saves or saves with no loose root files.
+    if ($source -and (Test-Path -LiteralPath $source -PathType Container)) {
+        $rootFiles = @(Get-ChildItem -LiteralPath $source -File -Force -ErrorAction SilentlyContinue)
+        if ($rootFiles.Count -eq 0) {
+            $nestedTitle = Join-Path $source '7952987A\saves'
+            $nestedSaves = Join-Path $source 'saves'
+            if (Test-Path -LiteralPath $nestedTitle -PathType Container) {
+                $source = $nestedTitle
+            } elseif (Test-Path -LiteralPath $nestedSaves -PathType Container) {
+                $source = $nestedSaves
+            }
+        }
+    }
+
+    if (-not $source -or -not (Test-Path -LiteralPath $source -PathType Container)) {
+        [System.Windows.MessageBox]::Show("The selected save folder does not exist:`n`n$source", 'Faye v0.1.1 — Import Saves', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
+        $TxtStatus.Text = 'Import Saves skipped: folder not found.'
+        return
+    }
+    $sourceFull = [System.IO.Path]::GetFullPath($source).TrimEnd('\', '/')
+    $destFull = [System.IO.Path]::GetFullPath($dest).TrimEnd('\', '/')
+    if ($sourceFull.Equals($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        [System.Windows.MessageBox]::Show(
+            "The selected folder is already the Faye saves folder:`n`n$dest",
+            'Faye v0.1.1 — Import Saves',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+        $TxtStatus.Text = 'Import Saves skipped: source equals destination.'
+        return
+    }
+    $srcFiles = @(Get-ChildItem -LiteralPath $source -File -Recurse -Force -ErrorAction SilentlyContinue)
+    if ($srcFiles.Count -eq 0) {
+        [System.Windows.MessageBox]::Show(
+            "No save files were found in:`n`n$source",
+            'Faye v0.1.1 — Import Saves',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+        $TxtStatus.Text = 'Import Saves skipped: no files found.'
+        return
+    }
+
+    try {
+        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        $backupPath = ''
+        $existing = @(Get-ChildItem -LiteralPath $dest -File -Recurse -Force -ErrorAction SilentlyContinue)
+        if ($existing.Count -gt 0) {
+            $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+            $destParent = Split-Path -Parent $dest
+            $backupDir = Join-Path $destParent ("saves.bak-$stamp")
+            $suffix = 1
+            while (Test-Path -LiteralPath $backupDir) {
+                $backupDir = Join-Path $destParent ("saves.bak-$stamp-$suffix")
+                $suffix++
+            }
+            [System.IO.Directory]::Move($dest, $backupDir)
+            $backupPath = $backupDir
+            New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        }
+        foreach ($item in @(Get-ChildItem -LiteralPath $source -Force -ErrorAction Stop)) {
+            Copy-Item -LiteralPath $item.FullName -Destination $dest -Recurse -Force -ErrorAction Stop
+        }
+        $copied = @(Get-ChildItem -LiteralPath $dest -File -Recurse -Force -ErrorAction SilentlyContinue).Count
+        $msg = "Imported $copied save file(s).`n`nFrom: $source`nTo:   $dest"
+        if ($backupPath) {
+            $msg += "`n`nExisting saves were backed up to:`n$backupPath"
+        }
+        [System.Windows.MessageBox]::Show($msg, 'Faye v0.1.1 — Saves Imported', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
+        $TxtStatus.Text = "Imported $copied save file(s) to $dest"
+    } catch {
+        [System.Windows.MessageBox]::Show(
+            "Import Saves failed:`n`n$($_.Exception.Message)",
+            'Faye v0.1.1 — Import Saves',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Error
+        ) | Out-Null
+        $TxtStatus.Text = "Import Saves failed: $($_.Exception.Message)"
+    }
+}
+
+function Clear-FayeShaderCache {
+    $running = @(Get-Process -Name 'tequila', 'tequila-native' -ErrorAction SilentlyContinue)
+    if ($running.Count -gt 0) {
+        [System.Windows.MessageBox]::Show(
+            "Faye is currently running. Please close the game before clearing the shader cache.",
+            'Faye v0.1.1 — Clear Shader Cache',
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+        $TxtStatus.Text = 'Clear Shader Cache aborted: Faye is running.'
+        return
+    }
+    $baseDir = Resolve-RuntimeBase
+    $nativeDir = Join-Path $baseDir 'native'
+    $packNames = @('render.pack', 'render.pack.from', 'render.pipelines', 'render.pipelines.from', 'prepared.txt')
+    $deleteTargets = New-Object System.Collections.ArrayList
+    [void]$deleteTargets.Add($FayeCacheDir)
+    if (Test-Path -LiteralPath $FayeDxCacheDir) { [void]$deleteTargets.Add($FayeDxCacheDir) }
+    foreach ($n in $packNames) {
+        $p = Join-Path $nativeDir $n
+        if (Test-Path -LiteralPath $p) { [void]$deleteTargets.Add($p) }
+    }
+    $lines = @(
+        'Clear Faye shader and pipeline caches?',
+        '',
+        'This permanently deletes:',
+        '  - %LOCALAPPDATA%\faye\cache',
+        '  - %LOCALAPPDATA%\faye\dxcache (if present)',
+        "  - $nativeDir\render.pack, render.pack.from, render.pipelines, render.pipelines.from, prepared.txt",
+        '',
+        'Your saves and settings in %LOCALAPPDATA%\faye\data will NOT be touched.',
+        '',
+        'You will need to run Precompile Shaders again before playing.'
+    )
+    $ans = [System.Windows.MessageBox]::Show(
+        ($lines -join "`n"),
+        'Faye v0.1.1 — Clear Shader Cache',
+        [System.Windows.MessageBoxButton]::YesNo,
+        [System.Windows.MessageBoxImage]::Warning
+    )
+    if ($ans -ne [System.Windows.MessageBoxResult]::Yes) {
+        $TxtStatus.Text = 'Clear Shader Cache cancelled.'
+        return
+    }
+    $freed = [long]0
+    foreach ($t in $deleteTargets) {
+        if (-not (Test-Path -LiteralPath $t)) { continue }
+        try {
+            if (Test-Path -LiteralPath $t -PathType Container) {
+                $sum = (@(Get-ChildItem -LiteralPath $t -File -Recurse -Force -ErrorAction SilentlyContinue) | Measure-Object -Property Length -Sum).Sum
+                if ($sum) { $freed += [long]$sum }
+            } else {
+                $item = Get-Item -LiteralPath $t -ErrorAction SilentlyContinue
+                if ($item) { $freed += [long]$item.Length }
+            }
+        } catch { }
+        Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $freedMb = [math]::Round($freed / 1MB, 2)
+    Refresh-HealthTab
+    $TxtStatus.Text = "Cleared shader cache — freed $freedMb MiB."
+    [System.Windows.MessageBox]::Show(
+        "Shader cache cleared.`n`nFreed: $freedMb MiB`n`nYour saves and settings were not touched.",
+        'Faye v0.1.1 — Clear Shader Cache',
+        [System.Windows.MessageBoxButton]::OK,
+        [System.Windows.MessageBoxImage]::Information
+    ) | Out-Null
+}
+
 # Load persisted settings (if present).
 $ini = Read-FayeIni $IniPath
 $TxtGameDir.Text = if ($ini['GameDir']) { $ini['GameDir'] } elseif ($env:LARP_GAME_DIR) { $env:LARP_GAME_DIR } else { '' }
@@ -1158,14 +1914,22 @@ if ($ValidateOnly) {
         $MainTabs, $TabLaunch, $TabRuntimes, $TabHealth,
         $TxtHardware, $TxtReadinessSummary, $BtnQuickRuntimes,
         $TxtGameDir, $BtnBrowse, $CmbFps, $CmbDenoiser, $CmbTexHeap, $ChkSteadyGI, $TxtExtraEnv,
-        $BtnPrecompile, $BtnLogs, $BtnSave, $BtnResetDefaults, $BtnPlay,
+        $BtnPrecompile, $BtnImportSaves, $BtnClearShaderCache, $BtnOpenData, $BtnLogs, $BtnSave, $BtnResetDefaults, $BtnPlay,
         $BtnRefreshRuntimes, $BtnDownloadRequired, $PnlRuntimes, $TxtRuntimeProgress,
         $TxtHealthSummary, $BtnRunHealth, $BtnCopyHealth, $PnlHealth, $TxtStatus
     )) {
-        if ($null -eq $ctrl) { throw 'Missing expected WPF control in XAML.' }
+        if ($null -eq $ctrl) { throw 'Missing expected WPF control in main launcher XAML.' }
     }
+    foreach ($ctrl in @(
+        $DlgCompileRoot,
+        $TxtCompileStep, $PbarCompile, $TxtCompileCount, $TxtCompileDoing,
+        $TxtCompileLog, $TxtCompileStatus, $BtnCompileCancel
+    )) {
+        if ($null -eq $ctrl) { throw 'Missing expected WPF control in Shader Compilation Dialog XAML.' }
+    }
+    try { $compileDialog.Close() } catch { }
     $window.Close()
-    Write-Host "Faye WPF Launcher ValidateOnly: OK (3 tabs, $($PnlRuntimes.Children.Count) runtimes, $($PnlHealth.Children.Count) health checks | $($TxtHardware.Text))" -ForegroundColor Green
+    Write-Host "Faye WPF Launcher ValidateOnly: OK (3 tabs, $($PnlRuntimes.Children.Count) runtimes, $($PnlHealth.Children.Count) health checks, shader dialog controls verified | $($TxtHardware.Text))" -ForegroundColor Green
     exit 0
 }
 
@@ -1201,7 +1965,7 @@ $BtnSave.Add_Click({
 $BtnResetDefaults.Add_Click({
     $ans = [System.Windows.MessageBox]::Show(
         "Reset launcher settings back to Faye 1:1 Series S defaults (30 FPS, Vanilla denoiser, Auto texture heaps, Steady GI off, empty extra env)?`n`nYour Game Folder path will be preserved.",
-        'Faye v0.1.0 — Reset Defaults',
+        'Faye v0.1.1 — Reset Defaults',
         [System.Windows.MessageBoxButton]::YesNo,
         [System.Windows.MessageBoxImage]::Question
     )
@@ -1218,7 +1982,7 @@ $BtnResetDefaults.Add_Click({
     # Check if in-game F10 settings.ini exists (including title-ID subfolders such as 7952987A\) and offer to reset it too.
     $baseDir = Resolve-RuntimeBase
     $searchRoots = @(
-        (Join-Path $env:LOCALAPPDATA 'larp\data'),
+        $FayeDataDir,
         (Join-Path $baseDir 'data')
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -Unique
     $candidates = @(
@@ -1231,7 +1995,7 @@ $BtnResetDefaults.Add_Click({
     if ($candidates.Count -gt 0) {
         $iniAns = [System.Windows.MessageBox]::Show(
             "Also reset in-game F10 settings.ini back to Faye defaults?`n`nFound:`n$($candidates -join "`n")",
-            'Faye v0.1.0 — Reset In-Game F10 Settings?',
+            'Faye v0.1.1 — Reset In-Game F10 Settings?',
             [System.Windows.MessageBoxButton]::YesNo,
             [System.Windows.MessageBoxImage]::Question
         )
@@ -1252,6 +2016,15 @@ $BtnLogs.Add_Click({
     Start-Process explorer.exe -ArgumentList (Quote-Arg $LogDir)
     $TxtStatus.Text = "Opened $LogDir"
 })
+
+$BtnOpenData.Add_Click({
+    New-Item -ItemType Directory -Force -Path $FayeDataDir | Out-Null
+    Start-Process explorer.exe -ArgumentList (Quote-Arg $FayeDataDir)
+    $TxtStatus.Text = "Opened $FayeDataDir"
+})
+
+$BtnImportSaves.Add_Click({ Import-FayeSaves })
+$BtnClearShaderCache.Add_Click({ Clear-FayeShaderCache })
 
 $BtnRefreshRuntimes.Add_Click({
     Refresh-AllViews
@@ -1281,65 +2054,42 @@ $BtnCopyHealth.Add_Click({
     $TxtStatus.Text = 'Copied sanitized Health Check report to clipboard.'
 })
 
-function Start-FayeAction([string]$Subcommand, [switch]$VisibleConsole) {
-    $vals = Get-CurrentValues
-    if (-not $vals.GameDir -or -not (Test-Path -LiteralPath (Join-Path $vals.GameDir 'game_scarlett_master.exe') -PathType Leaf)) {
-        [System.Windows.MessageBox]::Show(
-            "game_scarlett_master.exe was not found in:`n`n$($vals.GameDir)`n`nPlease select your Xbox v1.0.2.1 game folder first.",
-            'Faye v0.1.0 — Game Folder Required',
-            [System.Windows.MessageBoxButton]::OK,
-            [System.Windows.MessageBoxImage]::Warning
-        ) | Out-Null
+$BtnCompileCancel.Add_Click({
+    if ($script:CompileFinished) {
+        $compileDialog.Close()
         return
     }
-    Write-FayeIni $IniPath $vals
-    $psExe = (Get-Process -Id $PID).Path
-    $cliArgs = @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass',
-        '-File', (Quote-Arg $FayeCli),
-        $Subcommand,
-        '-GameDir', (Quote-Arg $vals.GameDir),
-        '-Fps', $vals.Fps,
-        '-Denoiser', $vals.Denoiser,
-        '-TextureHeapMb', $vals.TextureHeapMb
+    if (-not $script:CompileRunning -or $script:CompileCancelRequested) { return }
+    $ans = [System.Windows.MessageBox]::Show(
+        "Cancel shader compilation?`n`nPartial progress is saved so you can resume later.",
+        'Faye v0.1.1 — Cancel Compilation',
+        [System.Windows.MessageBoxButton]::YesNo,
+        [System.Windows.MessageBoxImage]::Question
     )
-    if ($vals.SteadyGI -eq '1') { $cliArgs += '-SteadyGI' }
+    if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+        Request-FayeCompileCancel
+    }
+})
 
-    # Apply optional KEY=VAL; KEY2=VAL2 overrides for the child process.
-    $savedEnv = @{}
-    if ($vals.ExtraEnv) {
-        foreach ($pair in ($vals.ExtraEnv -split ';')) {
-            $trimmed = $pair.Trim()
-            if (-not $trimmed) { continue }
-            $eq = $trimmed.IndexOf('=')
-            if ($eq -gt 0) {
-                $ek = $trimmed.Substring(0, $eq).Trim()
-                $ev = $trimmed.Substring($eq + 1).Trim()
-                $savedEnv[$ek] = [Environment]::GetEnvironmentVariable($ek, 'Process')
-                [Environment]::SetEnvironmentVariable($ek, $ev, 'Process')
+$compileDialog.Add_Closing({
+    param($sender, $e)
+    if ($script:CompileRunning -and -not $script:CompileFinished) {
+        if (-not $script:CompileCancelRequested) {
+            $ans = [System.Windows.MessageBox]::Show(
+                "Cancel shader compilation and close this window?`n`nPartial progress is saved so you can resume later.",
+                'Faye v0.1.1 — Cancel Compilation',
+                [System.Windows.MessageBoxButton]::YesNo,
+                [System.Windows.MessageBoxImage]::Question
+            )
+            if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+                Request-FayeCompileCancel
             }
         }
+        $e.Cancel = $true
     }
-    try {
-        if ($VisibleConsole) {
-            Start-Process -FilePath $psExe -ArgumentList (@('-NoExit') + $cliArgs) | Out-Null
-            $TxtStatus.Text = "Started $Subcommand in console window."
-        } else {
-            Start-Process -FilePath $psExe -ArgumentList $cliArgs -WindowStyle Minimized | Out-Null
-            $TxtStatus.Text = "Launched Faye ($Subcommand, FPS=$($vals.Fps), denoiser=$($vals.Denoiser))."
-        }
-    } finally {
-        foreach ($ek in $savedEnv.Keys) {
-            if ($null -eq $savedEnv[$ek]) {
-                Remove-Item -LiteralPath "Env:$ek" -ErrorAction SilentlyContinue
-            } else {
-                [Environment]::SetEnvironmentVariable($ek, $savedEnv[$ek], 'Process')
-            }
-        }
-    }
-}
+})
 
-$BtnPrecompile.Add_Click({ Start-FayeAction -Subcommand 'precompile' -VisibleConsole })
-$BtnPlay.Add_Click({ Start-FayeAction -Subcommand 'play' })
+$BtnPrecompile.Add_Click({ Start-FayePrecompile })
+$BtnPlay.Add_Click({ Start-FayePlay })
 
 $window.ShowDialog() | Out-Null

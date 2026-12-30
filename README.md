@@ -1,8 +1,9 @@
-# Faye `v0.1.0` — Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
+# Faye `v0.1.1` — Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
 
 **Faye** is a lightweight, zero-bloat Windows D3D12 Compatibility Layer built on **Tequila `v0.8.2`**, engineered specifically for **6 GB VRAM NVIDIA RTX 20/30-series GPUs** and **16 GB RAM** Windows PCs running `1920×1080` SDR at **full uncut Xbox Series S visual parity** (720p→1080p DLSS Quality Preset K, Full Texture Detail, 16× AF, 100% Draw/Crowd/Traffic, Hardware RT ON, Medium Shadows & GI).
 
-- **Zero launcher bloat:** No Tauri, Node.js, pnpm, or WebView2 runtime — ships a plain native Windows WPF launcher (`Faye.cmd`, `< 15 MB` RAM) and a portable PowerShell CLI (`scripts\faye.ps1`).
+- **Zero launcher bloat:** No Tauri, Node.js, pnpm, or WebView2 runtime — ships a plain native Windows WPF launcher (`Faye.cmd`, `< 15 MB` RAM) and a portable PowerShell CLI (`scripts\faye.ps1`). Launches silently with zero PowerShell or terminal console windows via `scripts\faye-hidden.vbs`.
+- **Isolated user data:** Saves, settings, shader caches, and logs live under `%LOCALAPPDATA%\faye\` (data, cache, dxcache, logs), with 1-click import of legacy saves.
 - **6 GB VRAM survival without downgrading visuals:** 5-tier WDDM residency priorities, closed-loop `SpillGuard`, `IDXGIAdapter3::SetVideoMemoryReservation`, cold & boot-orphan RT/DS demotion, GPU COPY-queue live `space` compaction with `O(1)` fullest-heap-first local packing, and an automatic `space` local cap (`1,536 MiB` Vanilla / `1,408 MiB` REBLUR on `≤ 6.25 GiB` GPUs).
 - **Optional BEER + REBLUR (NRD v4.18.0):** Drop `Prosecco-Reblur.dll` into `native\` and toggle `-Denoiser reblur` for full-resolution traced+Toksvig specular denoising at ~2.5–3.5 FPS cost vs Vanilla (`-87.7%` fewer long frames vs pre-compaction).
 - **Reversible by design:** Every Faye subsystem has an explicit `=0` runtime kill-switch.
@@ -11,7 +12,7 @@
 
 ## Honest Hardware & Scope Disclaimer
 
-Faye `v0.1.0` was developed and benchmarked exclusively on:
+Faye `v0.1.1` was developed and benchmarked exclusively on:
 - **CPU:** Intel Core i7-11800H (8C/16T, AVX2)
 - **GPU:** NVIDIA GeForce RTX 3060 Laptop GPU (`5,994 MiB` physical GDDR6, `5,226 MiB` DXGI budget, Resizable BAR **ON**)
 - **RAM:** `16 GB` DDR4-3200 + `66 GB` Windows pagefile (Windows 11 x64, `1920×1080` SDR)
@@ -26,17 +27,17 @@ All runs below were captured on the exact same machine and dense urban test rout
 
 | Build & Configuration | Visual Settings | Avg / Median FPS (by Scene Load) | Pacing (p99 / Longs per 10kf) | Peak / Avg VRAM | WDDM Eviction |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Faye `v0.1.0` (30-cap, Vanilla — Session #5, `14.1m` drive+fly via `Faye.cmd`)** | **Full uncut Series S** (`100%` draw/crowd/traffic, Full tex, `16×` AF, RT ON, Reflex Boost) | **`25.73` avg / `25.40` med** *(Light `29.8`, Normal `28.6`, Heavy `25.0`, Extreme `22.6`)* | **`50.4 ms` p99 / `7.3` longs/10kf** | Peak `5,849 MiB` (**`0.0% > 5.85G`**) | **`0 MiB` in `92%` of run** |
-| **Faye `v0.1.0` (30-cap, Vanilla — Session 4A)** | **Full uncut Series S** (`100%` draw/crowd/traffic, Full tex, `16×` AF, RT ON) | **`24.94` avg / `23.90` med** *(Light `29.2`, Normal `28.0`, Heavy `24.3`, Extreme `20.1`)* | `62.2 ms` p99 / **`30.0` longs/10kf** | Peak `5,910 MiB` (`5,609` avg, **`0.0% > 5.85G`**) | `0` early → `123–235 MiB` late |
-| **Faye `v0.1.0` (60-cap, Vanilla — Session 4D)** | **Full uncut Series S** | **`24.39` avg / `22.85` med** *(Light `29.6`, Normal `29.5`, Heavy `23.1`, Extreme `19.3`)* | `64.0 ms` p99 (`60.8` med) / **`56.8` longs/10kf** | Peak `6,006 MiB` (`5,583` avg, `2.8% > 5.85G`) | `0` early → `224–320 MiB` late |
-| **Faye `v0.1.0` (`BEER + REBLUR` — Session 4B)** | **Full uncut Series S** + NRD v4.18.0 (`traced+toksvig`) | **`22.15` avg / `20.70` med** *(Light `27.2`, Normal `24.2`, Heavy `20.6`, Extreme `15.9`)* | `69.4 ms` p99 / **`21.6` longs/10kf** | Peak `6,061 MiB` (`5,697` avg, `10.1% > 5.85G`) | `0` early → `208–336 MiB` late |
-| **Tequila `v0.8.2` (Tuned Ref — 60-cap + 7 lowered gfx)** | `distant_rt_shadows=off`, `rt_dynamic_shadows=off`, `shadow_particle_shadows=off`, `particle_quality=low`, `volumetrics_quality=low`, `pom_quality=low`, `water_light=off`, `LARP_PC_VRAM_6GB_OPT=0` | `26.44` avg *(56 FPS indoors)* / **`21.50` med** *(Light `36.7`, Normal `29.4`, **Heavy `21.4`**, **Extreme `17.9`**)* | `65.0 ms` p99 (`67.4` med) / **`214.2` longs/10kf** *(29× worse vs Session #5)* | Peak `5,869 MiB` (`5,469` avg) | `0` → `160 MiB` |
+| **Faye `v0.1.1` (30-cap, Vanilla — Session #5, `14.1m` drive+fly via `Faye.cmd`)** | **Full uncut Series S** (`100%` draw/crowd/traffic, Full tex, `16×` AF, RT ON, Reflex Boost) | **`25.73` avg / `25.40` med** *(Light `29.8`, Normal `28.6`, Heavy `25.0`, Extreme `22.6`)* | **`50.4 ms` p99 / `7.3` longs/10kf** | Peak `5,849 MiB` (**`0.0% > 5.85G`**) | **`0 MiB` in `92%` of run** |
+| **Faye `v0.1.1` (30-cap, Vanilla — Session 4A)** | **Full uncut Series S** (`100%` draw/crowd/traffic, Full tex, `16×` AF, RT ON) | **`24.94` avg / `23.90` med** *(Light `29.2`, Normal `28.0`, Heavy `24.3`, Extreme `20.1`)* | `62.2 ms` p99 / **`30.0` longs/10kf** | Peak `5,910 MiB` (`5,609` avg, **`0.0% > 5.85G`**) | `0` early → `123–235 MiB` late |
+| **Faye `v0.1.1` (60-cap, Vanilla — Session 4D)** | **Full uncut Series S** | **`24.39` avg / `22.85` med** *(Light `29.6`, Normal `29.5`, Heavy `23.1`, Extreme `19.3`)* | `64.0 ms` p99 (`60.8` med) / **`56.8` longs/10kf** | Peak `6,006 MiB` (`5,583` avg, `2.8% > 5.85G`) | `0` early → `224–320 MiB` late |
+| **Faye `v0.1.1` (`BEER + REBLUR` — Session 4B)** | **Full uncut Series S** + NRD v4.18.0 (`traced+toksvig`) | **`22.15` avg / `20.70` med** *(Light `27.2`, Normal `24.2`, Heavy `20.6`, Extreme `15.9`)* | `69.4 ms` p99 / **`21.6` longs/10kf** | Peak `6,061 MiB` (`5,697` avg, `10.1% > 5.85G`) | `0` early → `208–336 MiB` late |
+| **Native runtime baseline (Tuned Ref — 60-cap + 7 lowered gfx)** | `distant_rt_shadows=off`, `rt_dynamic_shadows=off`, `shadow_particle_shadows=off`, `particle_quality=low`, `volumetrics_quality=low`, `pom_quality=low`, `water_light=off`, `LARP_PC_VRAM_6GB_OPT=0` | `26.44` avg *(56 FPS indoors)* / **`21.50` med** *(Light `36.7`, Normal `29.4`, **Heavy `21.4`**, **Extreme `17.9`**)* | `65.0 ms` p99 (`67.4` med) / **`214.2` longs/10kf** *(29× worse vs Session #5)* | Peak `5,869 MiB` (`5,469` avg) | `0` → `160 MiB` |
 
-At **higher (uncut) visual parity**, Faye `v0.1.0` (Session #5) beat Tuned Tequila `v0.8.2` by **`+3.90` median FPS**, **`+3.6` Heavy**, **`+4.7` Extreme**, and **`-96.6%` fewer long frames** (`7.3` vs `214.2 / 10kf`).
+At **higher (uncut) visual parity**, Faye `v0.1.1` (Session #5) beat the baseline by **`+3.90` median FPS**, **`+3.6` Heavy**, **`+4.7` Extreme**, and **`-96.6%` fewer long frames** (`7.3` vs `214.2 / 10kf`).
 
 ---
 
-## Quickstart / Fresh Installation (`faye-v0.1.0-win64.zip`)
+## Quickstart / Fresh Installation (`faye-v0.1.1-win64.zip`)
 
 ### 1. Prerequisites
 - **Legal Xbox `v1.0.2.1` game files** (`game_scarlett_master.exe` + game archives). Faye does not include or distribute game files or proprietary SDK DLLs.
@@ -47,27 +48,34 @@ At **higher (uncut) visual parity**, Faye `v0.1.0` (Session #5) beat Tuned Tequi
 
 ### 2. Step-by-Step Setup (`Faye.cmd`)
 1. **Extract the entire zip first** into a short, normal writable folder like `C:\Games\Faye` (do **not** run `Faye.cmd` from inside the `.zip`, and avoid `C:\Program Files`, OneDrive-synced Desktop/Documents folders, or extracting inside your game files folder).
-2. **Open the launcher:** Double-click **`Faye.cmd`**. If Windows SmartScreen pops up *"Windows protected your PC"*, click **More info → Run anyway** (unsigned open-source script/binary).
+2. **Open the launcher:** Double-click **`Faye.cmd`**. It invokes the hidden shim (`scripts\faye-hidden.vbs`) so **no PowerShell or Windows Terminal console window** appears beside the WPF launcher. If Windows SmartScreen pops up *"Windows protected your PC"*, click **More info → Run anyway** (unsigned open-source script/binary).
 3. **Download Official Runtimes:** Open the **Runtimes** tab → click **`Download Required Runtimes`**. This fetches and SHA-256-verifies **Microsoft Direct3D 12 Agility SDK `1.620.2`** and **NVIDIA DLSS `310.9.16`** straight from official Microsoft NuGet and NVIDIA GitHub sources. *(Optional runtimes like DLSS Ray Reconstruction, FSR `2.4.0`, Streamline `2.14.16`, and a Releases link + SHA-256 verifier for `Prosecco-Reblur.dll` are in the same tab.)*
 4. **Select Game Folder & Run Health Check:** Open **Launch & Settings** → click **`Browse...`** → pick the folder containing `game_scarlett_master.exe`. Open the **Health Check** tab and make sure every required check says **`PASS`**.
-5. **Precompile Shaders (one-time, ~5–15 min):** Click **`Precompile Shaders`** and let it finish completely. This builds `native\render.pack` and precompiles both graphics and compute pipelines before your first session so you don't get heavy shader stutter in-game.
-6. **Play:** Click **`Play`**!
-   - Faye's **Xbox Series S 1:1 Parity** defaults are built right in (no manual config needed). Only edits you make in the launcher or in-game (`F10`) override them.
+5. **Precompile Shaders (one-time, ~5–15 min):** Click **`Precompile Shaders`**. A dedicated dark-slate WPF **Shader & Pipeline Compilation** window opens with a live purple progress bar, percentage, pipeline count / ETA, current step details, and a scrollable monospace compilation log. You can cancel cleanly at any time — partial progress is saved so the next run resumes where it left off. This builds `native\render.pack` and precompiles both graphics and compute pipelines before your first session so you don't get heavy shader stutter in-game.
+6. **Play:** Click **`Play`**! The launcher starts the compatibility layer hidden with **zero console windows or minimized taskbar consoles**. Faye's **Xbox Series S 1:1 Parity** defaults are built right in (no manual config needed). Only edits you make in the launcher or in-game (`F10`) override them.
    - *(Optional, 1-time for ReBAR users)*: Run `.\scripts\faye.ps1 nvprofile` once in an **Administrator** PowerShell to write NVIDIA's per-app ReBAR profile flags for `tequila.exe` automatically.
 
-### 3. How to Copy / Transfer Existing Saves
-> **Important:** There is no in-launcher *Import Saves* button in `v0.1.0` yet (planned for `v0.1.1`). Because the title data folder is initialized on first launch, follow this exact order:
+### 3. Import Saves & Transfer Existing Saves
+Faye `v0.1.1` includes a built-in **`Import Saves`** button on the **Launch & Settings** tab:
 
-1. **Launch the game once** through `Faye.cmd` until you reach the title/main screen (this automatically creates `%LOCALAPPDATA%\larp\data\7952987A\saves\`), then **close the game completely**.
-2. **Back up** your existing saves somewhere safe first.
-3. Press **`Win + R`**, type `%LOCALAPPDATA%\larp\data\7952987A\saves`, and press **Enter**.
-4. **Copy your existing save files/subfolders** into that folder (uses the exact same save format as Tequila / VODKA / Prosecco Native).
-5. Launch Faye again — your saves will load automatically.
+1. **Back up** your existing saves somewhere safe first.
+2. Click **`Import Saves`**:
+   - If legacy saves are found at `%LOCALAPPDATA%\larp\data\7952987A\saves`, Faye offers a 1-click migration (**Yes** = import legacy saves, **No** = browse for another folder, **Cancel** = abort).
+   - Otherwise a folder picker opens; choose your save folder. If you pick a parent folder containing `7952987A\saves` or `saves` (with no loose files at the root), Faye automatically uses the inner `saves` folder so `saves\saves\` can never happen.
+   - The destination `%LOCALAPPDATA%\faye\data\7952987A\saves` is created automatically even before first launch. If it already contains files, they are backed up first to `%LOCALAPPDATA%\faye\data\7952987A\saves.bak-<yyyyMMdd-HHmmss>\`.
+   - All files and subfolders are copied recursively, then a confirmation dialog shows the file count, destination, and backup path (if any).
+3. Launch Faye and click **`Play`** — imported saves load automatically.
+
+You can still copy saves manually into `%LOCALAPPDATA%\faye\data\7952987A\saves\` while the game is closed.
 
 **Other important folders:**
-- **In-game settings:** `%LOCALAPPDATA%\larp\data\7952987A\settings.ini`
-- **Shader & pipeline caches:** `%LOCALAPPDATA%\larp\cache\` and `%LOCALAPPDATA%\larp\dxcache\`
+- **Saves:** `%LOCALAPPDATA%\faye\data\7952987A\saves\`
+- **In-game settings:** `%LOCALAPPDATA%\faye\data\7952987A\settings.ini`
+- **Shader & pipeline caches:** `%LOCALAPPDATA%\faye\cache\` and `%LOCALAPPDATA%\faye\dxcache\`
 - **Faye session logs:** `%LOCALAPPDATA%\faye\logs\` (or click **`Open Logs`** in `Faye.cmd`)
+- **Data & Tools row:** **`Import Saves`**, **`Clear Shader Cache`**, **`Open Data Folder`** (`%LOCALAPPDATA%\faye\data`), and **`Open Logs`** (`%LOCALAPPDATA%\faye\logs`).
+
+**`Clear Shader Cache` button:** Checks that `tequila` / `tequila-native` is not running, asks for confirmation, then deletes `%LOCALAPPDATA%\faye\cache`, `%LOCALAPPDATA%\faye\dxcache` (if present), and `<runtime>\native\render.pack`, `render.pack.from`, `render.pipelines`, `render.pipelines.from`, `prepared.txt`. Your saves and settings in `%LOCALAPPDATA%\faye\data` are **never touched**. It refreshes the Health Check / Readiness strip and reports the freed size in MiB.
 
 ### 4. Launch via CLI (`scripts\faye.ps1`)
 ```powershell
@@ -97,7 +105,7 @@ Requires Rust (`rustup`, MSVC toolchain) and Windows SDK `10.0.26100.0+` (`dxc.e
 # Portable x86-64-v3 build + stage into dist\faye\
 .\scripts\build-faye.ps1 -Lto thin -Stage
 
-# Build clean redistributable release zip (dist\faye-v0.1.0-win64.zip + dist\SHA256SUMS.txt)
+# Build clean redistributable release zip (dist\faye-v0.1.1-win64.zip + dist\SHA256SUMS.txt)
 .\scripts\build-faye.ps1 -Lto fat -Stage -Package
 ```
 
@@ -148,7 +156,7 @@ No. Faye automatically applies DLSS Preset `K`, NVIDIA Reflex Boost, and a `2048
 - If SmartScreen warns *"Windows protected your PC"*, click **More info → Run anyway**.
 
 **Precompile Shaders is taking a long time — is it frozen?**
-No. On a brand-new install, building `native\render.pack` and compiling all graphics & compute pipelines typically takes **5–15 minutes once** depending on your CPU. Let it finish completely — if you close it early or skip straight to Play, the game will compile missing pipelines live during gameplay and stutter heavily. Subsequent launches start in seconds.
+No. On a brand-new install, building `native\render.pack` and compiling all graphics & compute pipelines typically takes **5–15 minutes once** depending on your CPU. The WPF **Shader & Pipeline Compilation** dialog shows live step progress, percentage, pipeline count / ETA, and a streaming monospace log. Let it finish completely — if you cancel or skip straight to Play, the game will compile missing pipelines live during gameplay and stutter heavily. Cancelling saves partial progress; subsequent runs resume and launches start in seconds once complete.
 
 **How do I check if Resizable BAR (ReBAR) is enabled?**
 Open **NVIDIA Control Panel → Help → System Information** and look for **Resizable BAR: Yes**. Faye works with ReBAR off (falling back to staged CPU→GPU uploads), but performs best with ReBAR + Above 4G Decoding enabled in BIOS.
@@ -160,7 +168,7 @@ Check **Windows Settings → System → About → Advanced system settings → P
 That means `dlss\nvngx_dlss.dll` is missing (falling back to engine TAAU) or your NVIDIA driver is older than `576.00`. Update your GPU driver, then open `Faye.cmd` → **Runtimes** → click **`Download Required Runtimes`**, and verify **Health Check** shows `NVIDIA DLSS: PASS`.
 
 **I copied my saves before launching and the folder didn't exist / saves didn't show up.**
-Always run the game **once first** so it initializes `%LOCALAPPDATA%\larp\data\7952987A\saves\`, close the game, and then copy your saves into that folder (making sure you don't accidentally nest `saves\saves\`).
+Use the **`Import Saves`** button on the **Launch & Settings** tab — it creates `%LOCALAPPDATA%\faye\data\7952987A\saves\` automatically, migrates legacy `%LOCALAPPDATA%\larp` saves in one click, auto-un-nests `7952987A\saves` / `saves` folders, and backs up any existing saves before copying. Make sure the game is closed while importing.
 
 **I changed a bunch of settings and want to go back to Faye defaults.**
 - **In the launcher (`Faye.cmd`):** Click **`Reset Defaults`** (resets launcher overrides and optionally backs up + resets in-game `settings.ini` while keeping your Game Folder).

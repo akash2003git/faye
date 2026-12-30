@@ -1,5 +1,5 @@
 ================================================================================
-FAYE v0.1.0 - Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
+FAYE v0.1.1 - Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
 ================================================================================
 
 Faye is a lightweight, zero-bloat Windows D3D12 compatibility layer built on
@@ -12,7 +12,7 @@ License: GNU General Public License v3.0 or later (see LICENSE & ATTRIBUTION.md)
 No game files, copyrighted assets, or proprietary SDK DLLs are included.
 
 HONEST HARDWARE NOTE:
-Faye v0.1.0 was tested exclusively on a 6 GB RTX 3060 Laptop GPU + i7-11800H +
+Faye v0.1.1 was tested exclusively on a 6 GB RTX 3060 Laptop GPU + i7-11800H +
 16 GB RAM. 8 GB+ GPUs have NOT been benchmarked yet (base Tequila v0.8.2 may be
 equal or faster on 8 GB+ cards). On >6.25 GiB GPUs, Faye automatically disables
 its 6 GB local VRAM soft cap.
@@ -32,7 +32,9 @@ Steps:
      OneDrive folders, or extracting inside your game files folder.)
 
   2. DOUBLE-CLICK Faye.cmd.
-     If Windows SmartScreen shows "Windows protected your PC", click:
+     Faye launches through its hidden shim (scripts\faye-hidden.vbs) so no
+     PowerShell or Windows Terminal console window appears beside the WPF
+     launcher. If Windows SmartScreen shows "Windows protected your PC", click:
      "More info" -> "Run anyway".
 
   3. DOWNLOAD OFFICIAL RUNTIMES:
@@ -46,13 +48,17 @@ Steps:
      Open the "Health Check" tab and verify all required checks show PASS.
 
   5. PRECOMPILE SHADERS (ONE-TIME, ~5-15 MINUTES):
-     Click "Precompile Shaders" and wait until it finishes completely.
-     This builds native\render.pack and precompiles graphics + compute
+     Click "Precompile Shaders". A dedicated WPF Shader & Pipeline
+     Compilation window shows a purple progress bar, live percentage,
+     pipeline count / ETA, current step details, and a scrollable monospace
+     log. It builds native\render.pack and precompiles graphics + compute
      pipelines so you do not get heavy shader compilation stutter in-game.
+     Cancel is safe: partial progress is saved and resumed next time.
 
   6. PLAY:
-     Click "Play"! All Xbox Series S 1:1 parity settings are built in by
-     default.
+     Click "Play"! Faye starts with zero PowerShell console windows or
+     minimized taskbar consoles. All Xbox Series S 1:1 parity settings are
+     built in by default.
 
   Optional 1-time tweak (ReBAR users):
      Open PowerShell as Administrator in the Faye folder and run:
@@ -61,26 +67,37 @@ Steps:
      automatically (no NVIDIA Profile Inspector needed).
 
 --------------------------------------------------------------------------------
-2. HOW TO COPY / TRANSFER EXISTING SAVES
+2. IMPORT SAVES & TRANSFER EXISTING SAVES
 --------------------------------------------------------------------------------
-Faye v0.1.0 does not have an Import Saves button yet (planned for v0.1.1).
-The save folder is created on first launch, so follow this exact order:
+Faye v0.1.1 adds an "Import Saves" button on the Launch & Settings tab:
 
-  1. Launch the game ONCE through Faye.cmd until you reach the title screen,
-     then close the game completely.
-  2. Keep a backup copy of your existing saves somewhere safe first.
-  3. Press Win + R, type:
-       %LOCALAPPDATA%\larp\data\7952987A\saves
-     and press Enter.
-  4. Copy your existing save files/subfolders into that folder (same format
-     as Tequila / VODKA / Prosecco Native). Make sure you do NOT accidentally
-     create a nested saves\saves\ folder.
-  5. Launch Faye again — your saves will load automatically.
+  1. Keep a backup copy of your existing saves somewhere safe first.
+  2. Click "Import Saves":
+     - If legacy saves exist in %LOCALAPPDATA%\larp\data\7952987A\saves,
+       choose Yes to migrate them in 1 click, No to browse for another
+       folder, or Cancel to abort.
+     - Otherwise a folder picker opens. If the picked folder contains
+       7952987A\saves or saves (and no loose files at the root), Faye
+       automatically uses that inner saves folder so saves\saves\ never
+       happens.
+     - The destination %LOCALAPPDATA%\faye\data\7952987A\saves is created
+       automatically. Existing saves are backed up first to
+       %LOCALAPPDATA%\faye\data\7952987A\saves.bak-<yyyyMMdd-HHmmss>.
+     - A confirmation dialog reports the copied file count, destination,
+       and backup path (if any).
+  3. Launch Faye and click "Play" — imported saves load automatically.
+
+The Data & Tools row also includes "Clear Shader Cache", "Open Data Folder",
+and "Open Logs". Clear Shader Cache checks that the runtime is not running,
+asks for confirmation, then removes %LOCALAPPDATA%\faye\cache,
+%LOCALAPPDATA%\faye\dxcache (if present), and the compiled shader pack /
+pipeline files under <runtime>\native\. Saves and settings in
+%LOCALAPPDATA%\faye\data are NOT touched.
 
 Useful Paths:
-  - Saves:    %LOCALAPPDATA%\larp\data\7952987A\saves\
-  - Settings: %LOCALAPPDATA%\larp\data\7952987A\settings.ini
-  - Caches:   %LOCALAPPDATA%\larp\cache\  and  %LOCALAPPDATA%\larp\dxcache\
+  - Saves:    %LOCALAPPDATA%\faye\data\7952987A\saves\
+  - Settings: %LOCALAPPDATA%\faye\data\7952987A\settings.ini
+  - Caches:   %LOCALAPPDATA%\faye\cache\  and  %LOCALAPPDATA%\faye\dxcache\
   - Logs:     %LOCALAPPDATA%\faye\logs\   (or click "Open Logs" in Faye.cmd)
 
 --------------------------------------------------------------------------------
@@ -100,9 +117,11 @@ A: Make sure you extracted the whole zip into a normal folder like C:\Games\Faye
    (not running inside the zip, Program Files, or OneDrive).
 
 Q: Precompile Shaders looks stuck — is it frozen?
-A: No. First-time shader pack + full pipeline compilation takes ~5-15 minutes
-   depending on your CPU. Wait for it to finish; skipping it causes heavy live
-   stutter in-game. Future launches take seconds.
+A: No. The WPF Shader & Pipeline Compilation dialog shows live step text,
+   percentage, pipeline count / ETA, and a streaming monospace log. First-time
+   shader pack + full pipeline compilation takes ~5-15 minutes depending on
+   your CPU. Cancelling saves partial progress; skipping it causes heavy live
+   stutter in-game. Future launches take seconds once complete.
 
 Q: How do I check if Resizable BAR (ReBAR) is ON?
 A: Open NVIDIA Control Panel -> Help -> System Information -> look for

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Faye v0.1.0 CLI runner for Windows D3D12 Native compatibility layer (6 GB VRAM RTX 20/30-series & 16 GB RAM Edition).
+Faye v0.1.1 CLI runner for Windows D3D12 Native compatibility layer (6 GB VRAM RTX 20/30-series & 16 GB RAM Edition).
 .DESCRIPTION
 Applies the verified 6 GB VRAM + 16 GB RAM environment defaults (loading saved defaults from `faye.ini`
 when present, while preserving caller-set process environment overrides and explicit CLI flags) and
@@ -146,6 +146,8 @@ $FayeLogDir = Join-Path $env:LOCALAPPDATA 'faye\logs'
 $fayeEnv = [ordered]@{
     LARP_ENGINE                     = 'native'
     LARP_GAME_DIR                   = $GameDir
+    LARP_DATA_DIR                   = (Join-Path $env:LOCALAPPDATA 'faye\data')
+    LARP_CACHE_DIR                  = (Join-Path $env:LOCALAPPDATA 'faye\cache')
     # Phase 1: 6 GB VRAM Survival (5-tier WDDM residency, closed-loop SpillGuard, WDDM reservation,
     # cold/boot-orphan RT demotion, zombie view reaper, steady areas, and 16 GB RAM DXCache trim).
     LARP_PC_VRAM_6GB_OPT            = '0'
@@ -252,6 +254,11 @@ function Invoke-WithFayeEnv([string]$ExePath, [string[]]$CliArgs) {
         Write-Host "[DryRun] $ExePath $($CliArgs -join ' ')" -ForegroundColor Yellow
         return
     }
+    foreach ($dirKey in @('LARP_DATA_DIR', 'LARP_CACHE_DIR')) {
+        if ($fayeEnv.Contains($dirKey) -and -not [string]::IsNullOrEmpty($fayeEnv[$dirKey])) {
+            New-Item -ItemType Directory -Force -Path $fayeEnv[$dirKey] | Out-Null
+        }
+    }
     $saved = @{}
     foreach ($k in $fayeEnv.Keys) {
         $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
@@ -288,7 +295,7 @@ function Require-GameDir {
     return $gameExe
 }
 
-Write-Host "=== FAYE v0.1.0 | $Command | profile=$Profile | fps=$Fps | denoiser=$Denoiser ===" -ForegroundColor Magenta
+Write-Host "=== FAYE v0.1.1 | $Command | profile=$Profile | fps=$Fps | denoiser=$Denoiser ===" -ForegroundColor Magenta
 
 switch ($Command) {
     'config' {
@@ -331,6 +338,9 @@ switch ($Command) {
         $cliExe = Resolve-CliExe
         if (-not $cliExe) { throw "tequila.exe not found. Run '.\scripts\build-faye.ps1' first." }
         $cliArgs = @('nvprofile')
+        if (-not ($ExtraArgs -and ($ExtraArgs -contains '--dxcache'))) {
+            $cliArgs += @('--dxcache', (Join-Path $env:LOCALAPPDATA 'faye\dxcache'))
+        }
         if ($ExtraArgs) { $cliArgs += $ExtraArgs }
         Invoke-WithFayeEnv $cliExe $cliArgs
     }
@@ -359,13 +369,14 @@ switch ($Command) {
     'logs' {
         $searchRoots = @(
             $FayeLogDir,
-            $env:LARP_DATA_DIR,
+            (Join-Path $env:LOCALAPPDATA 'faye\data'),
+            $fayeEnv['LARP_DATA_DIR'],
             (Join-Path $RepoRoot 'logs'),
             (Join-Path $env:LOCALAPPDATA 'larp\data'),
             (Join-Path $env:LOCALAPPDATA 'larp\logs'),
             (Join-Path $env:LOCALAPPDATA 'Tequila\logs'),
             (Join-Path $env:LOCALAPPDATA 'Tequila')
-        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
 
         $logFile = $searchRoots |
             ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter '*.log' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue } |
