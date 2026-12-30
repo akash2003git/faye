@@ -549,11 +549,11 @@ impl End {
 
     /// The list only copies, and the end was at nothing it is at so far: it can go in front of the end.
     pub(super) fn leaves_alone(&self, touch: &Touch) -> bool {
-        self.keeps_behind(touch).is_none()
+        self.keeps_behind(touch, super::layouts::barrier_v2() && optimize()).is_none()
     }
 
     /// Why that list has to stay behind the end.
-    fn keeps_behind(&self, touch: &Touch) -> Option<&'static str> {
+    fn keeps_behind(&self, touch: &Touch, v2: bool) -> Option<&'static str> {
         let apart = |t: &u32| !self.writes.contains(t) && !self.reads.contains_key(t);
         // (A clock that is read behind the end stands for the whole frame, one in front of it for as much: the next one begins there.)
         let copies = !(touch.reads.is_empty() && touch.bytes_read.is_empty());
@@ -564,7 +564,18 @@ impl End {
             (self.wrote_own && touch.copied_own, "it copies the frame's own data"),
             (!touch.reads.iter().all(|r| apart(&r.0)), "the end was at a texture it copies"),
         ];
-        let why = whys.iter().find(|w| w.0).map(|w| w.1).or_else(|| (!self.meets(Some(touch)).is_empty()).then_some("the end was at bytes of it"));
+        let why = whys.iter().find(|w| w.0).map(|w| w.1).or_else(|| {
+            // A plain list has no texture writes, and apart() already checked
+            // every read. The exact span unions suffice for a yes/no answer.
+            let conflict = if v2 {
+                self.unsaid
+                    || touch.bytes_written.iter().any(|w| self.at_all.meet(*w))
+                    || touch.bytes_read.iter().any(|r| r[1] - r[0] < WIDE && self.at_written.meet(*r))
+            } else {
+                !self.meets(Some(touch)).is_empty()
+            };
+            conflict.then_some("the end was at bytes of it")
+        });
         if why.is_some() && says() && touch.bytes_read.iter().any(|b| b[2] == 0) {
             static SAID: AtomicU64 = AtomicU64::new(0);
             if SAID.fetch_add(1, Relaxed) < 60 {
@@ -1264,6 +1275,20 @@ mod tests {
                 assert_eq!(spans.meet(one), all.iter().any(|a| meet(*a, one)), "{one:?} and {all:?}");
             }
         }
+    }
+
+    #[test]
+    fn copy_admission_v2_matches_full_conflict_check() {
+        let mut end = End::default();
+        let spans: Vec<_> = (1..=64).map(|i| [i * 256, i * 256 + 64, i]).collect();
+        end.add(Some(&touch(&[(1, View(7))], &[2], &[], &spans)));
+        let reads: Vec<_> = (3..11).map(|i| (i, By::Copy)).collect();
+        for start in [65 * 256, 64 * 256] {
+            let list = touch(&reads, &[], &[[start, start + 16, 0]], &[[128, 144, 0]]);
+            assert_eq!(end.keeps_behind(&list, true), end.keeps_behind(&list, false));
+        }
+        let wide_list = touch(&reads, &[], &[[64 * 256, 64 * 256 + WIDE, 0]], &[]);
+        assert_eq!(end.keeps_behind(&wide_list, true), end.keeps_behind(&wide_list, false));
     }
 
     #[test]

@@ -156,6 +156,37 @@ fn opt2() -> bool {
     *ON.get_or_init(|| super::dlss_inputs::says("LARP_PC_LAYOUTS_OPT2"))
 }
 
+fn barriers_in_place_word(said: Option<&str>, legacy: Option<&str>) -> bool {
+    let chosen = said.map(str::trim).filter(|v| !v.is_empty()).or_else(|| legacy.map(str::trim).filter(|v| !v.is_empty()));
+    super::dlss_inputs::unless_off(chosen)
+}
+
+/// `LARP_PC_BARRIERS_IN_PLACE=0`: layout arrays and global barrier groups take heap storage on every state and tracker again.
+pub(super) fn barriers_in_place() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        barriers_in_place_word(
+            std::env::var("LARP_PC_BARRIERS_IN_PLACE").ok().as_deref(),
+            std::env::var("LARP_PC_RENDER_BARRIERS_IN_PLACE").ok().as_deref(),
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+struct InPlace(bool);
+
+impl Default for InPlace {
+    fn default() -> Self {
+        Self(cpu_opt() && barriers_in_place())
+    }
+}
+
+/// `LARP_PC_BARRIER_V2=0` restores the original transfer, list-end and overlap paths.
+pub(super) fn barrier_v2() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("LARP_PC_BARRIER_V2"))
+}
+
 /// The most subresources whose layouts are kept without an allocation: as many as fit where the pointer to more would be. That is a whole chain
 /// of levels.
 const FEW: usize = 22;
@@ -215,9 +246,9 @@ struct State {
 
 impl State {
     /// Everything at home, nothing done to it yet.
-    fn new(tex: &Arc<Tex>) -> Self {
+    fn new(tex: &Arc<Tex>, in_place: InPlace) -> Self {
         let n = shape(tex).iter().product::<u32>() as usize;
-        let home = || Layouts::home(n, cpu_opt());
+        let home = || Layouts::home(n, in_place.0);
         State { tex: tex.clone(), twins: None, now: home(), want: home(), wrote: false, drawn: false, tested: false }
     }
 
@@ -269,6 +300,8 @@ struct Change {
     restored: bool,
     /// DENY_SHADER_RESOURCE textures cannot be named for shader reads even at home.
     sampled: bool,
+    /// Processor-visible writes can trigger a readback before the next shader.
+    in_place: bool,
 }
 
 /// What a dispatch does to a plane of a depth texture whose twins shaders write.
@@ -303,6 +336,7 @@ pub(crate) fn known(program: u64) -> Option<(&'static [u32], u32)> {
 /// The texture barriers to come. Those of one batch go into one call, in no order; what changes a part a second time waits for the next.
 #[derive(Clone, Default)]
 struct Pending {
+    v2: bool,
     /// LARP_PC_BARRIER_OPT=0 keeps the original scan, range packing and UAV deferral.
     optimize: bool,
     /// Conservative membership filter for the borrowed resource pointers in changes.
@@ -487,16 +521,36 @@ fn barrier(resource: usize, from: Layout, to: Layout, range: Option<Range>) -> D
 }
 
 /// One call's barriers: these waits, and these layouts change.
-fn put(list: &ID3D12GraphicsCommandList7, waits: &Waits, globals: &mut Vec<D3D12_GLOBAL_BARRIER>, textures: &[D3D12_TEXTURE_BARRIER]) -> bool {
+fn put(
+    list: &ID3D12GraphicsCommandList7,
+    waits: &Waits,
+    globals: &mut Vec<D3D12_GLOBAL_BARRIER>,
+    textures: &[D3D12_TEXTURE_BARRIER],
+    in_place: InPlace,
+) -> bool {
+    if waits.none() && textures.is_empty() {
+        return false;
+    }
     let mut groups = [D3D12_BARRIER_GROUP::default(); 2];
+    let mut stack = [D3D12_GLOBAL_BARRIER::default(); super::waits::MOST];
     let mut n = 0;
     if !waits.none() {
-        globals.clear();
-        globals.extend(waits.api());
+        let (ptr, len) = if in_place.0 {
+            let mut many = 0;
+            for (to, wait) in stack.iter_mut().zip(waits.api()) {
+                *to = wait;
+                many += 1;
+            }
+            (stack.as_ptr(), many as u32)
+        } else {
+            globals.clear();
+            globals.extend(waits.api());
+            (globals.as_ptr(), globals.len() as u32)
+        };
         groups[n] = D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_GLOBAL,
-            NumBarriers: globals.len() as u32,
-            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: globals.as_ptr() },
+            NumBarriers: len,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: ptr },
         };
         n += 1;
     }
@@ -550,6 +604,7 @@ impl Change {
             anew: [false; 2],
             restored: false,
             sampled: tex.flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE.0 as u32 == 0,
+            in_place: tex.in_place.is_some(),
         }
     }
 
@@ -638,6 +693,7 @@ pub(crate) struct Counts {
 pub(crate) struct Split {
     elide: bool,
     dense: bool,
+    in_place: InPlace,
     textures: Vec<(Arc<Tex>, Option<Arc<Twins>>)>,
     now: Vec<Layout>,
     pending: Pending,
@@ -645,7 +701,7 @@ pub(crate) struct Split {
 
 impl Split {
     pub(crate) fn finish(&self, list: &ID3D12GraphicsCommandList7) {
-        let mut t = Tracker { elide: self.elide, dense: self.dense, pending: self.pending.clone(), ..Default::default() };
+        let mut t = Tracker { elide: self.elide, dense: self.dense, in_place: self.in_place, pending: self.pending.clone(), ..Default::default() };
         let mut now = &self.now[..];
         for (tex, twins) in &self.textures {
             let state = t.entry(tex);
@@ -666,6 +722,7 @@ pub(crate) struct Tracker {
     elide: bool,
     /// Each part of a texture changes once in front of a command ([`Self::settle`]).
     dense: bool,
+    in_place: InPlace,
     scope_home: bool,
     dirty: Dirty,
     /// Incremented by clears and copies, which can interrupt a draw sequence.
@@ -704,9 +761,10 @@ impl Tracker {
         let elide = super::dlss_inputs::says("LARP_PC_LAYOUT_ELIDE");
         Self {
             lighting: super::dlss_inputs::says("LARP_PC_LIGHTING_OPT"),
-            pending: Pending { optimize: super::dlss_inputs::says("LARP_PC_BARRIER_OPT"), ..Pending::default() },
+            pending: Pending { v2: barrier_v2(), optimize: super::dlss_inputs::says("LARP_PC_BARRIER_OPT"), ..Pending::default() },
             elide,
             dense: opt2(),
+            in_place: InPlace::default(),
             scope_home: !compute_queue && super::waits::home_scope() && super::waits::exact(),
             defer_uavs: elide && !compute_queue && super::dlss_inputs::says("LARP_PC_RENDER_DEFER_UAVS"),
             ..Self::default()
@@ -772,7 +830,8 @@ impl Tracker {
     }
 
     fn entry(&mut self, tex: &Arc<Tex>) -> &mut State {
-        self.states.entry(tex.id).or_insert_with(|| State::new(tex))
+        let in_place = self.in_place;
+        self.states.entry(tex.id).or_insert_with(|| State::new(tex, in_place))
     }
 
     /// The engine says how a part of a texture is used from here on: shaders write it, or not. `now`: the change is due (a list of ours is
@@ -796,7 +855,8 @@ impl Tracker {
             let Some(state) = self.states.get_mut(&tex.id) else { return };
             state
         } else {
-            let state = self.states.entry(tex.id).or_insert_with(|| State::new(tex));
+            let in_place = self.in_place;
+            let state = self.states.entry(tex.id).or_insert_with(|| State::new(tex, in_place));
             debug_assert!(state.twins.as_ref().zip(twins.as_ref()).is_none_or(|(a, b)| Arc::ptr_eq(a, b)), "they went while somebody held them");
             if state.twins.is_none() {
                 state.twins = twins;
@@ -921,12 +981,17 @@ impl Tracker {
             for b in before.iter().filter(|b| !targets.iter().any(|t| t.tex.id == b.tex.id && t.range == b.range)) {
                 self.back(b);
             }
-            before.clear();
+            if self.in_place.0 {
+                before.clear();
+            } else {
+                before = Vec::new();
+            }
             before.extend_from_slice(targets);
             self.bound = before;
         }
+        let in_place = self.in_place;
         for b in targets {
-            let state = self.states.entry(b.tex.id).or_insert_with(|| State::new(&b.tex));
+            let state = self.states.entry(b.tex.id).or_insert_with(|| State::new(&b.tex, in_place));
             Self::turn(&mut self.pending, &mut self.waits, &mut self.in_place_wrote, state, b.range, |_, _| b.layout);
         }
         self.settled = true;
@@ -1084,7 +1149,7 @@ impl Tracker {
             textures.push((state.tex.clone(), state.twins.clone()));
             now.extend_from_slice(&state.now);
         }
-        Box::new(Split { elide: self.elide, dense: self.dense, textures, now, pending: self.pending.clone() })
+        Box::new(Split { elide: self.elide, dense: self.dense, in_place: self.in_place, textures, now, pending: self.pending.clone() })
     }
 
     /// A queue wait is an acquire, never a release. Only carry exclusive
@@ -1106,6 +1171,11 @@ impl Tracker {
         self.emitted
     }
 
+    #[cfg(test)]
+    pub(super) fn defers_first_uses(&self) -> bool {
+        self.pending.v2 && self.pending.optimize && self.defer_uavs
+    }
+
     /// A list ends: everything goes home. Its [`Self::written`].
     pub(crate) fn leave(&mut self) -> Vec<Arc<Tex>> {
         self.carried = false;
@@ -1122,6 +1192,9 @@ impl Tracker {
         }
         let compact = self.elide && self.pending.unwind(&mut self.states);
         for state in self.states.values_mut() {
+            if self.pending.v2 && state.now.iter().all(|&l| l == Layout::Home) {
+                continue;
+            }
             if compact && state.twins.is_none() {
                 self.pending.home(state);
             } else {
@@ -1218,8 +1291,26 @@ impl Tracker {
     /// hand-offs or anything across an overlapping batch.
     pub(crate) fn emit_transfer(&mut self, list: &ID3D12GraphicsCommandList7) {
         self.transfers = self.transfers.wrapping_add(1);
+        let v2 = self.pending.v2 && self.pending.optimize;
+        if v2 && self.pending.changes.is_empty() {
+            return self.emit_said(list);
+        }
         self.settle();
-        if !self.defer_uavs || !self.pending.before.is_empty() || self.pending.changes.iter().any(Change::hands_over) {
+        if !self.defer_uavs || !self.pending.before.is_empty() {
+            return self.emit_said(list);
+        }
+        // First uses can arrive after open_list. Leave a whole batch of ordinary
+        // COMMON -> UAV entries pending through an unrelated transfer. Never split
+        // a batch that already has a wait, a target release, or a twin handover.
+        if v2
+            && self.waits.none()
+            && self.pending.changes.iter().all(|c| {
+                c.from == Layout::Home && c.to == Layout::Written && !c.hands_over() && !c.in_place
+            })
+        {
+            return;
+        }
+        if self.pending.changes.iter().any(Change::hands_over) {
             return self.emit_said(list);
         }
         let restore = |c: &Change| c.restored && c.to == Layout::Written;
@@ -1248,7 +1339,7 @@ impl Tracker {
         self.settle();
         if self.pending.changes.is_empty() && super::recorder::opt2() {
             // A pure memory dependency needs no layout batches or texture scratch.
-            self.counts.emitted += u64::from(put(list, &self.waits, &mut self.globals, &[]));
+            self.counts.emitted += u64::from(put(list, &self.waits, &mut self.globals, &[], self.in_place));
             self.waits.clear();
             return;
         }
@@ -1287,14 +1378,14 @@ impl Tracker {
             } else {
                 self.waits.all();
             }
-            self.counts.emitted += u64::from(put(list, &self.waits, &mut self.globals, before));
+            self.counts.emitted += u64::from(put(list, &self.waits, &mut self.globals, before, self.in_place));
             before.clear();
             self.waits.clear();
             if hands != 0 {
                 of.iter().filter(|c| c.copies()).for_each(|c| hand_over(list, c));
                 self.counts.handed += hands;
                 self.waits.all();
-                self.counts.emitted += u64::from(put(list, &self.waits, &mut self.globals, after));
+                self.counts.emitted += u64::from(put(list, &self.waits, &mut self.globals, after, self.in_place));
                 after.clear();
                 self.waits.clear();
             }
@@ -1725,7 +1816,7 @@ mod tests {
         }
         t.states.remove(&stale.id);
         t.settle();
-        assert_eq!(t.pending.changes, [Change::new(&State::new(&live), Layout::Home, Layout::Written, None)]);
+        assert_eq!(t.pending.changes, [Change::new(&State::new(&live, InPlace::default()), Layout::Home, Layout::Written, None)]);
         assert!(t.pending.again.is_empty() && !t.waits.none());
         gpu.run(|l| {
             t.emit_said(l);
@@ -2764,5 +2855,54 @@ mod tests {
         }
         let said = gpu.complaints();
         assert!(said.is_empty(), "{}", said.join(" | "));
+    }
+
+    #[test]
+    fn first_uses_wait_through_copies_and_survive_discarded_continuation() {
+        assert!(barriers_in_place_word(None, None));
+        assert!(!barriers_in_place_word(Some("0"), None));
+        assert!(!barriers_in_place_word(Some("off"), Some("1")));
+        assert!(!barriers_in_place_word(None, Some("0")));
+        assert!(barriers_in_place_word(Some("1"), Some("0")));
+        let Some(gpu) = Gpu::get() else { return };
+        let textures = Textures::new(&gpu.device).unwrap();
+        let [a, b] = [(); 2].map(|_| texture(&textures, 2, 1, 28, TARGET | UNORDERED));
+        let whole = Range::whole(&a);
+        let mut t = Tracker { elide: true, dense: true, defer_uavs: true, in_place: InPlace(true), ..Default::default() };
+        t.pending.optimize = true;
+        t.pending.v2 = true;
+        assert!(t.defers_first_uses());
+        gpu.run(|l| {
+            t.open_list(true);
+            t.state(&a, whole, true, true);
+            t.emit_transfer(l);
+            assert_eq!(t.pending.changes.len(), 1, "clean Home->UAV defers across transfer");
+            t.wait(Wait::COPIED);
+            t.emit_transfer(l);
+            assert_eq!((t.counts.emitted, t.counts.textures), (1, 1));
+            t.visit(&a, whole);
+            t.state(&b, whole, true, true);
+            t.emit_transfer(l);
+            assert_eq!((t.counts.emitted, t.counts.textures), (2, 3));
+            t.visit(&b, whole);
+            t.emit_transfer(l);
+            // SAFETY: both textures were released to COMMON before this copy.
+            unsafe { l.CopyResource(&b.resource, &a.resource) };
+            t.wait(Wait::COPIED);
+            t.leave();
+            t.emit_said(l);
+            t.segment();
+            t.open_list(true);
+            t.state(&b, Range::one(0, 2, 1), true, true);
+            t.emit_said(l);
+            t.state(&b, Range::one(1, 2, 1), true, true);
+            t.emit_transfer(l);
+            assert_eq!(t.pending.changes.len(), 1);
+            t.carry();
+            t.split().finish(l);
+            // SAFETY: finish returned mip 0 and discarded the unissued entry of mip 1.
+            unsafe { l.CopyResource(&a.resource, &b.resource) };
+        });
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 }

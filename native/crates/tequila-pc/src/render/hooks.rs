@@ -8,7 +8,7 @@
 //! * **Listened to** ([`listened`]): what becomes of its lists, buffers, views, the arena and the frame.
 //!
 //! Nothing here may unwind into the engine: a panic is counted and the call returns.
-use std::cell::{Cell, UnsafeCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
@@ -26,7 +26,7 @@ use super::on256;
 use super::pool::{MORE, Pool};
 use super::present::FrameEnd;
 use super::screen::Screen;
-use super::recorder::{Inbox, Recorder, Renderer, Said, Work, waiting};
+use super::recorder::{Inbox, Recorder, Renderer, Said, Work, append_waiting, waiting};
 use super::sheet::Sheets;
 use super::stock::Stock;
 use super::submit::Submission;
@@ -393,6 +393,22 @@ extern "system" fn nothing() {}
 fn barriers(b: usize, back: usize) {
     // SAFETY: a call of the engine's with a block of a context this thread has.
     if unsafe { get::<u32>(b + block::GROUP_COUNT) } == 0 {
+        return;
+    }
+    if super::layouts::barriers_in_place() {
+        thread_local! {
+            /// (Kept for the next ones.)
+            static SAID: RefCell<Vec<Said>> = const { RefCell::new(Vec::new()) };
+        }
+        SAID.with_borrow_mut(|said| {
+            said.clear();
+            // SAFETY: as above.
+            unsafe { append_waiting(b, said) };
+            if let Some(c) = STATE.get().and_then(|s| s.context(b - back)) {
+                c.inbox.put(said.drain(..));
+            }
+            said.clear();
+        });
         return;
     }
     // SAFETY: as above.

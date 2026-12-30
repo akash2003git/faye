@@ -262,7 +262,7 @@ pub(crate) unsafe fn waiting(b: usize) -> Vec<Said> {
 }
 
 /// Appends the context's records after any earlier messages. As safe as [`waiting`].
-unsafe fn append_waiting(b: usize, said: &mut Vec<Said>) {
+pub(super) unsafe fn append_waiting(b: usize, said: &mut Vec<Said>) {
     // SAFETY: the caller's; groups and records as the engine wrote them ([`block`]).
     unsafe {
         let groups = get::<u32>(b + block::GROUP_COUNT);
