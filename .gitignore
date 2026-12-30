@@ -37,8 +37,10 @@ node_modules/
 
 /launcher/.xwin-cache/
 
-# Local developer handoff notes and persisted user launcher settings.
+# Local developer handoff notes, AI orchestration rules/skills, and persisted user launcher settings.
 /ARCHITECT_NOTES.md
 /DEV_HANDOFF.md
+/GEMINI.md
+/.agents/
 /faye.ini
 /dist/faye/faye.ini
