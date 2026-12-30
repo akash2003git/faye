@@ -162,6 +162,7 @@ impl Lists for AtOnce {
     }
     fn send(&self, open: Open, token: usize) {
         listing::ran(open.name, 0);
+        super::super::rays::ran(open.name);
         self.gpu.execute(&open.list);
         // (Only now is the card through with it: whoever asks [`Self::through`] lets go of what the list works with.)
         self.open.lock().unwrap().remove(&open.number);

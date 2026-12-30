@@ -2,6 +2,8 @@
 use super::super::dlss_inputs::vram_trim;
 use super::super::fast::Map;
 use super::super::rays::{self, ALLOW_COMPACTION, ALLOW_UPDATE, Built, Edge, Geometry, Inputs, NOWHERE, PACKED_HEAD, Program as Step, SMALL_HEAD, TOP};
+use super::super::rays::{MAX_GEOMETRIES, Prebuild};
+pub(super) use super::super::rays::structures_opt;
 use super::super::records;
 use super::super::space::{BenchQueue, IdleBuildBuffer};
 use super::*;
@@ -13,11 +15,6 @@ const IDLE_BENCHES: usize = 2;
 /// Threads of a group of our programs, and what one thread of the unpacking of triangles does.
 const THREADS: u32 = 64;
 const TRIANGLES_A_THREAD: u32 = 2;
-
-fn structures_opt() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_PC_STRUCTURES_OPT").map_or(true, |v| rays::enabled(&v)))
-}
 
 /// Keep the previous decode table, scratch reservations and position/build ordering with LARP_PC_RT_BATCH_OPT=0.
 fn batch_opt() -> bool {
@@ -32,7 +29,6 @@ const SIZE_SLOTS: usize = 256;
 /// Shapes a slot remembers, the last one asked for first. With one each, two of a few hundred structures that are brought up to date every
 /// frame often come to the same slot, and the driver is asked for both every time.
 const SIZE_WAYS: usize = 4;
-const MAX_GEOMETRIES: usize = 32;
 
 /// `LARP_PC_STRUCTURES_OPT2=0`: a shape for each slot, and lists of descriptions and builds are kept only if they are short.
 #[derive(Clone, Copy)]
@@ -42,24 +38,6 @@ impl Default for Opt2 {
     fn default() -> Opt2 {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         Opt2(*ON.get_or_init(|| super::super::dlss_inputs::says("LARP_PC_STRUCTURES_OPT2")))
-    }
-}
-
-#[derive(Default)]
-struct Prebuild {
-    key: Option<(u32, u32, u32)>,
-    shapes: Vec<[u64; 5]>,
-    sizes: [u64; 3],
-}
-
-fn shape(g: &Geometry) -> [u64; 5] {
-    let [kind_flags, transform_or_count, formats, counts, ..] = g.0;
-    if g.of_triangles() {
-        // Rays::sizes substitutes fixed addresses. Only transform presence matters, and
-        // index-buffer presence is determined by formats and counts.
-        [kind_flags, u64::from(transform_or_count != 0), formats, counts, g.stride()]
-    } else {
-        [kind_flags, transform_or_count, 0, 0, g.stride()]
     }
 }
 
@@ -82,7 +60,7 @@ impl SizeCache {
         let first = (sum as usize ^ of.count as usize) % SIZE_SLOTS * ways;
         let slot = &mut self.slots[first..first + ways];
         let key = (of.kind, of.wanted(), of.count);
-        if let Some(i) = slot.iter().position(|s| s.key == Some(key) && s.shapes.iter().copied().eq(geometry.iter().map(shape))) {
+        if let Some(i) = slot.iter().position(|s| s.matches(key, geometry)) {
             slot[..=i].rotate_right(1);
             return slot[0].sizes;
         }
@@ -93,11 +71,7 @@ impl SizeCache {
         let sizes = ask();
         // The one that was not asked for the longest makes room, and lends its list.
         slot.rotate_right(1);
-        let slot = &mut slot[0];
-        slot.shapes.clear();
-        slot.shapes.extend(geometry.iter().map(shape));
-        slot.key = Some(key);
-        slot.sizes = sizes;
+        slot[0].remember(key, geometry, sizes);
         sizes
     }
 }
@@ -271,13 +245,14 @@ struct Run {
 /// Keep only indices into the current unpacking list, never GPU addresses across
 /// flushes. Even on a refit the same address can contain different bytes next time.
 struct Decodes {
-    slots: [[u32; 256]; 2],
+    slots: [[[u32; 2]; 256]; 2],
     batch: bool,
+    v2: bool,
 }
 
 impl Default for Decodes {
     fn default() -> Self {
-        Self { slots: [[0; 256]; 2], batch: batch_opt() }
+        Self { slots: [[[0; 2]; 256]; 2], batch: batch_opt(), v2: rays::rt_v2() }
     }
 }
 
@@ -289,18 +264,25 @@ impl Decodes {
         if opt {
             // A collision or an old slot is harmless. Only an exact match against
             // a live producer in this batch can supply the output.
-            // More high bits split collisions between interleaved meshes without a second probe.
             let index = (from.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> if self.batch { 56 } else { 59 }) as usize;
             let slot = &mut self.slots[usize::from(step == Step::Corners)][index];
-            if let Some(run) = runs.get(*slot as usize)
-                && run.step == step && run.from[0] == from && *run.words == words
-            {
+            let find = |i: u32| runs.get(i as usize).filter(|run| run.step == step && run.from[0] == from && *run.words == words);
+            if let Some(run) = find(slot[0]) {
                 if !self.batch {
                     reserve();
                 }
                 return (run.to, true);
             }
-            *slot = runs.len() as u32;
+            // Alternating meshes (including two offsets in one aligned SRV)
+            // used to displace one another on every visit.
+            if self.v2 && self.batch {
+                if slot[1] != slot[0] && let Some(run) = find(slot[1]) {
+                    slot.swap(0, 1);
+                    return (run.to, true);
+                }
+                slot[1] = slot[0];
+            }
+            slot[0] = runs.len() as u32;
         }
         let to = reserve();
         let per_group = if step == Step::Triangles { THREADS * TRIANGLES_A_THREAD } else { THREADS };
@@ -324,8 +306,9 @@ fn by_program(runs: &[Run], grouped: bool, kind: impl Fn(&Run) -> u32 + Copy) ->
 ///
 /// # Safety
 /// An open list; buffers that live as long as it runs, and whose outputs do not overlap.
-unsafe fn dispatch(list: &ID3D12GraphicsCommandList7, rays: &rays::Rays, runs: &[Run], wide: Option<&ID3D12PipelineState>, opt: bool) {
+unsafe fn dispatch(list: &ID3D12GraphicsCommandList7, rays: &rays::Rays, runs: &[Run], wide: Option<&ID3D12PipelineState>, opt: bool, v2: bool) {
     let bind_changes = rays::rt_opt();
+    let used_only = bind_changes && v2;
     let mut inputs = [None; 2];
     let kind = |run: &Run| (run.step as u32) << 1 | u32::from(wide.is_some() && run.step == Step::Corners && four_corners(&run.words));
     let (mut last, mut outputs) = (None, [0; 2]);
@@ -339,13 +322,22 @@ unsafe fn dispatch(list: &ID3D12GraphicsCommandList7, rays: &rays::Rays, runs: &
             }
             list.SetComputeRoot32BitConstants(0, run.words.len() as u32, run.words.as_ptr().cast(), 0);
             // All PSOs here share the bound root signature. Start afresh for each phase.
+            // Both decode kernels (also vector and four-corner) use only t0 and u0.
+            // Positions needs t1 for indices. Only Instances writes u1. Keep the
+            // last *bound* values so a later change of program sees the right VA.
             for (i, from) in run.from.into_iter().enumerate() {
+                if used_only && i == 1 && matches!(run.step, Step::Triangles | Step::Corners) {
+                    continue;
+                }
                 if !bind_changes || inputs[i] != Some(from) {
                     inputs[i] = Some(from);
                     list.SetComputeRootShaderResourceView(1 + i as u32, from);
                 }
             }
             for (i, to) in [run.to, if run.beside != 0 { run.beside } else { run.to }].into_iter().enumerate() {
+                if used_only && i == 1 && run.step != Step::Instances {
+                    continue;
+                }
                 if !opt || outputs[i] != to {
                     outputs[i] = to;
                     list.SetComputeRootUnorderedAccessView(3 + i as u32, to);
@@ -867,13 +859,21 @@ impl Recorder {
         let geometries = &geometries[..];
         let sum = job.of.sum(geometries);
         let again = job.again && before.is_some_and(|b| b.sum == sum && b.flags & ALLOW_UPDATE != 0 && all.may_be_updated(top, b.flags, job.of.wanted()));
-        // (Asked now: what the engine was told once may have been for fewer instances.)
-        let ask = || all.sizes(&job.of, geometries);
-        let sizes = if structures_opt() { self.spare.sizes.get(self.spare.opt2, &job.of, geometries, sum, ask) } else { ask() };
-        if !again && sizes[0] > room {
-            return Err("a structure that takes more than its memory".into());
-        }
-        let notes = sizes[if again { 2 } else { 1 }].max(256).next_multiple_of(256);
+        // Skip `GetRaytracingAccelerationStructurePrebuildInfo` on identical bottom-level `PERFORM_UPDATE` refits:
+        // for `!top`, `before.sum == sum` guarantees geometry count, flags, formats, and vertex/index counts match.
+        // (`top` ignores `job.of.count` in `Inputs::sum`, so it always re-queries.)
+        let cached_scratch = if !top && again { all.update_scratch(job.to) } else { 0 };
+        let (update_scratch, notes) = if cached_scratch != 0 {
+            (cached_scratch, cached_scratch.max(256).next_multiple_of(256))
+        } else {
+            // (Asked now: what the engine was told once may have been for fewer instances.)
+            let ask = || all.sizes(&job.of, geometries);
+            let sizes = if structures_opt() { self.spare.sizes.get(self.spare.opt2, &job.of, geometries, sum, ask) } else { ask() };
+            if !again && sizes[0] > room {
+                return Err("a structure that takes more than its memory".into());
+            }
+            (if top { 0 } else { sizes[2] }, sizes[if again { 2 } else { 1 }].max(256).next_multiple_of(256))
+        };
 
         // Where everything is, before anything is written down of it.
         let instances = if top { self.on_card(job.of.at, 64 * u64::from(job.of.count)) } else { 0 };
@@ -934,18 +934,38 @@ impl Recorder {
         let is = Built { flags: job.of.wanted(), sum, small: again && before.is_some_and(|b| b.small) };
         let same = before == Some(is);
         let place = if (reuse && again && !top) || (opt && same) { all.updated(job.to, is, kept, top) } else { all.built(job.to, is, kept, top) };
+        all.set_update_scratch(job.to, update_scratch);
+        // A structure that may be brought up to date keeps its unpacked indices: they do not change between refits.
+        let use_ib_cache = !top && (is.flags & ALLOW_UPDATE) != 0;
+        if !top && (!again || !use_ib_cache) {
+            all.clear_cached_ibs(job.to);
+        }
 
         let mut first = 0;
         for (i, g) in geometries.iter().enumerate() {
             let [mut numbers_at, mut corners_at] = batch.places[i];
             let [numbers, corners] = g.unpacked();
             if numbers != 0 {
-                let (from, at) = split(numbers_at);
-                let end = Self::end_of(&r.space, g.numbers_at(), at);
-                let words = [g.triangles(), at, end, g.counts().1, u32::from(g.turned())];
-                let (output, shared) = self.spare.decodes.output(&mut batch.unpacking, Step::Triangles, from, words, || bench.reserve(numbers), opt);
-                numbers_at = output;
-                batch.indices_reused[usize::from(again)] += u64::from(shared);
+                let key = (g.numbers_at(), g.triangles(), g.counts().1, g.turned());
+                let hit = (use_ib_cache && again).then(|| all.cached_ib_hit(job.to, i, key, numbers, self.number)).flatten();
+                if let Some(va) = hit {
+                    numbers_at = va;
+                } else {
+                    let (from, at) = split(numbers_at);
+                    let end = Self::end_of(&r.space, g.numbers_at(), at);
+                    let words = [g.triangles(), at, end, g.counts().1, u32::from(g.turned())];
+                    // Its own place is taken only when the batch has no output of the same numbers to share.
+                    let reserve = || {
+                        let own = use_ib_cache.then(|| all.cached_ib(job.to, i, key, numbers, false, self.number)).flatten();
+                        own.map_or_else(|| bench.reserve(numbers), |(va, _)| va)
+                    };
+                    let (output, shared) = self.spare.decodes.output(&mut batch.unpacking, Step::Triangles, from, words, reserve, opt);
+                    if shared && use_ib_cache {
+                        all.forget_cached_ib(job.to, i);
+                    }
+                    numbers_at = output;
+                    batch.indices_reused[usize::from(again)] += u64::from(shared);
+                }
             } else {
                 if g.turned() {
                     r.why("a geometry whose triangles are turned and not packed");
@@ -1226,7 +1246,10 @@ impl Recorder {
         // Positions and BLAS both read the decoded inputs. Positions writes only
         // the separate triangle pool. BeforeBuild covers Unpacked for both readers,
         // and Built waits for both writers. Keep RDNA2's explicit serialization.
-        let together = batched && reuse_list && !has_top && !batch.unpacking.is_empty() && !batch.beside.is_empty() && r.rays.at_once().is_none();
+        // With plain geometry there is no producer at all. Move the same explicit
+        // AS wait ahead of Positions so the builder needn't wait for pool writes.
+        let together = batched && reuse_list && !has_top && !batch.beside.is_empty() && r.rays.at_once().is_none()
+            && (!batch.unpacking.is_empty() || rays::rt_v2() && batch.taken.is_empty());
         if !batch.unpacking.is_empty() || !batch.beside.is_empty() || !batch.taken.is_empty() {
             self.mark(clock::UNPACKING, || "structures for rays: unpacking".into());
         }
@@ -1250,7 +1273,7 @@ impl Recorder {
         };
         // SAFETY: the caller's list; buffers that live as long as it runs; programs of ours, whose root signature has these parameters.
         unsafe {
-            let run = |runs: &[Run]| dispatch(&list, &r.rays, runs, corners, rays::cpu_opt2());
+            let run = |runs: &[Run]| dispatch(&list, &r.rays, runs, corners, rays::cpu_opt2(), rays::rt_v2());
             if !batch.unpacking.is_empty() || !batch.beside.is_empty() {
                 list.SetComputeRootSignature(&r.rays.signature);
                 self.state = 0;
@@ -1275,13 +1298,18 @@ impl Recorder {
             if dispatch {
                 run(&batch.unpacking);
             }
+            if together {
+                rays::build_barrier(&list, Edge::BeforeBuild, self.compute_queue);
+            }
             if dispatch || copy {
                 // With no position pass (notably TLAS), BeforeBuild on this very
                 // list covers all of Unpacked. Deferred builds still need both.
-                if together {
-                    rays::build_barrier(&list, Edge::BeforeBuild, self.compute_queue);
-                } else if !reuse_list || !batch.beside.is_empty() {
-                    rays::build_barrier(&list, Edge::Unpacked { dispatch, copy }, self.compute_queue);
+                if !together && (!reuse_list || !batch.beside.is_empty()) {
+                    if dispatch && !copy {
+                        rays::barrier_after_unpack(&list);
+                    } else {
+                        rays::build_barrier(&list, Edge::Unpacked { dispatch, copy }, self.compute_queue);
+                    }
                 }
                 let unpacked = if batched && !has_top {
                     batch.unpacking.len()
@@ -1506,8 +1534,8 @@ mod tests {
     fn interleaved_decodes_share_only_live_outputs_and_their_scratch() {
         // Three passes over 64 meshes. Count actual dispatches and bytes reserved,
         // including the unique-input case where there is nothing to share.
-        let measure = |batch: bool, distinct: u64| {
-            let mut cache = Decodes { batch, ..Default::default() };
+        let measure = |batch: bool, v2: bool, distinct: u64| {
+            let mut cache = Decodes { batch, v2, ..Default::default() };
             let mut runs = Vec::new();
             let mut used = 0;
             for i in 0..192 {
@@ -1524,13 +1552,38 @@ mod tests {
             }
             (runs.len(), used)
         };
-        let [old, new] = [false, true].map(|batch| measure(batch, 64));
-        println!("192 packed inputs (dispatches, scratch bytes): {old:?} -> {new:?}");
+        let [old, new, v2] = [(false, false), (true, false), (true, true)].map(|(batch, v2)| measure(batch, v2, 64));
+        println!("192 packed inputs (dispatches, scratch bytes): {old:?} -> RC2 {new:?} -> v2 {v2:?}");
         assert!(new.0 < old.0 && new.1 < old.1);
         assert_eq!(old.1, 192 * 6144);
         assert_eq!(new.1, new.0 as u64 * 6144);
-        assert_eq!(measure(false, 192), (192, 192 * 6144));
-        assert_eq!(measure(true, 192), (192, 192 * 6144));
+        assert!(v2.0 < new.0);
+        assert_eq!(v2, (64, 64 * 6144));
+        for (batch, v2) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(measure(batch, v2, 192), (192, 192 * 6144));
+        }
+    }
+
+    #[test]
+    fn a_second_decode_requires_every_word_and_a_live_producer_after_flush() {
+        let mut cache = Decodes { batch: true, v2: true, ..Default::default() };
+        let mut runs = Vec::new();
+        for step in [Step::Triangles, Step::Corners] {
+            for i in 0..5 {
+                let a = [129, 4, 4096, 8, 0];
+                let mut b = a;
+                b[i] ^= 1;
+                runs.clear();
+                assert_eq!(cache.output(&mut runs, step, 16, a, || 256, true), (256, false));
+                assert_eq!(cache.output(&mut runs, step, 16, b, || 512, true), (512, false));
+                for (words, address) in [(a, 256), (b, 512)] {
+                    assert_eq!(cache.output(&mut runs, step, 16, words, || panic!("extra scratch"), true), (address, true));
+                }
+                runs.clear();
+                assert_eq!(cache.output(&mut runs, step, 16, b, || 768, true), (768, false));
+                assert_eq!(cache.output(&mut runs, step, 16, a, || 1024, true), (1024, false));
+            }
+        }
     }
 
     #[test]
@@ -1672,7 +1725,7 @@ mod tests {
             // SAFETY: outputs beside each other, alive through the readback.
             gpu.run(|list| unsafe {
                 list.SetComputeRootSignature(&rays.signature);
-                dispatch(list, &rays, &runs, Some(&wide), opt);
+                dispatch(list, &rays, &runs, Some(&wide), opt, opt && rays::rt_v2());
             });
             found.push(gpu.read_buffer(&output, 0, 24 * ROOM));
         }
