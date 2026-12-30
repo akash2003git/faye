@@ -40,27 +40,44 @@ At **higher (uncut) visual parity**, Faye `v0.1.0` (Session #5) beat Tuned Tequi
 
 ### 1. Prerequisites
 - **Legal Xbox `v1.0.2.1` game files** (`game_scarlett_master.exe` + game archives). Faye does not include or distribute game files or proprietary SDK DLLs.
-- **Windows 10/11 x64** with an **AVX2** CPU (`x86-64-v3`), **16 GB+ RAM** (with a Windows pagefile of at least 32–64 GB recommended on 16 GB systems), and an **NVIDIA RTX 20/30-series GPU** with **Resizable BAR enabled** in BIOS.
+- **Windows 10/11 x64** with an **AVX2** CPU (`x86-64-v3`).
+- **NVIDIA RTX GPU** with **Driver `576.00+`** (required for DLSS `310.9.16` & Reflex). **Resizable BAR ON** in BIOS is strongly recommended (Faye still runs without it, just with slightly higher upload overhead).
+- **16 GB+ RAM** with **Windows Virtual Memory (Pagefile)** left on **System Managed** (or `32–64 GB` on SSD). Do **not** disable the pagefile on 16 GB systems.
+- **~6 GB free disk space** (for `native\render.pack`, pipeline cache, and runtimes).
 
-### 2. Install & Launch via Native GUI (`Faye.cmd`)
-1. **Extract** `faye-v0.1.0-win64.zip` into a short writable folder (e.g., `C:\Games\Faye`).
-2. **Download Official Runtimes:** Double-click **`Faye.cmd`** → open the **Runtimes** tab → click **`Download Required Runtimes`**. This automatically downloads and SHA-256-verifies **Microsoft Direct3D 12 Agility SDK `1.620.2`** and **NVIDIA DLSS `310.9.16`** directly from Microsoft NuGet and NVIDIA GitHub (zero manual DLL hunting). Optional runtimes (**DLSS Ray Reconstruction**, **AMD FidelityFX `2.4.0`**, **NVIDIA Streamline `2.14.16`**, and a Releases link + SHA-256 check for **`Prosecco-Reblur.dll`**) are right below in the same tab.
-3. **Configure Game Folder & Check Health:** Switch to **Launch & Settings** → click **`Browse...`** → select your legal Xbox `v1.0.2.1` folder (containing `game_scarlett_master.exe`). Open the **Health Check** tab and confirm all required checks show **`PASS`** (you can click **`Copy Sanitized Report`** for troubleshooting).
-4. **Precompile & Play:** On first run, click **`Precompile Shaders`** (builds `native\render.pack` and warms pipelines), then click **`Play`**!
-   - Faye's **Xbox Series S 1:1 Parity** defaults are built in — only changes you make in the launcher or in-game (`F10`) override them, and **`Reset Defaults`** (in the launcher or `Space`/`X` & `F`/`Y` in `F10`) restores them cleanly at any time.
+### 2. Step-by-Step Setup (`Faye.cmd`)
+1. **Extract the entire zip first** into a short, normal writable folder like `C:\Games\Faye` (do **not** run `Faye.cmd` from inside the `.zip`, and avoid `C:\Program Files`, OneDrive-synced Desktop/Documents folders, or extracting inside your game files folder).
+2. **Open the launcher:** Double-click **`Faye.cmd`**. If Windows SmartScreen pops up *"Windows protected your PC"*, click **More info → Run anyway** (unsigned open-source script/binary).
+3. **Download Official Runtimes:** Open the **Runtimes** tab → click **`Download Required Runtimes`**. This fetches and SHA-256-verifies **Microsoft Direct3D 12 Agility SDK `1.620.2`** and **NVIDIA DLSS `310.9.16`** straight from official Microsoft NuGet and NVIDIA GitHub sources. *(Optional runtimes like DLSS Ray Reconstruction, FSR `2.4.0`, Streamline `2.14.16`, and a Releases link + SHA-256 verifier for `Prosecco-Reblur.dll` are in the same tab.)*
+4. **Select Game Folder & Run Health Check:** Open **Launch & Settings** → click **`Browse...`** → pick the folder containing `game_scarlett_master.exe`. Open the **Health Check** tab and make sure every required check says **`PASS`**.
+5. **Precompile Shaders (one-time, ~5–15 min):** Click **`Precompile Shaders`** and let it finish completely. This builds `native\render.pack` and precompiles both graphics and compute pipelines before your first session so you don't get heavy shader stutter in-game.
+6. **Play:** Click **`Play`**!
+   - Faye's **Xbox Series S 1:1 Parity** defaults are built right in (no manual config needed). Only edits you make in the launcher or in-game (`F10`) override them.
+   - *(Optional, 1-time for ReBAR users)*: Run `.\scripts\faye.ps1 nvprofile` once in an **Administrator** PowerShell to write NVIDIA's per-app ReBAR profile flags for `tequila.exe` automatically.
 
-### 3. Saves, Settings & Caches
-- **Saves location:** `%LOCALAPPDATA%\larp\data\7952987A\saves\` — uses the exact same save format as Tequila / VODKA / Prosecco Native, so existing saves load automatically!
-- **Copying / backing up saves:** Always keep a backup copy first, then copy your existing `saves\` folder into `%LOCALAPPDATA%\larp\data\7952987A\saves\` *(an in-launcher Import Saves button is planned for `v0.1.1`)*.
-- **In-game settings:** `%LOCALAPPDATA%\larp\data\7952987A\settings.ini` (resettable via `Faye.cmd` → **`Reset Defaults`**, or in-game `F10` → `Space`/`X` for one row or `F`/`Y` for all rows).
-- **Caches & logs:** Shader/pipeline caches live in `%LOCALAPPDATA%\larp\cache\` and `%LOCALAPPDATA%\larp\dxcache\`; Faye session logs live in `%LOCALAPPDATA%\faye\logs\` (click **`Open Logs`** in `Faye.cmd`).
+### 3. How to Copy / Transfer Existing Saves
+> **Important:** There is no in-launcher *Import Saves* button in `v0.1.0` yet (planned for `v0.1.1`). Because the title data folder is initialized on first launch, follow this exact order:
+
+1. **Launch the game once** through `Faye.cmd` until you reach the title/main screen (this automatically creates `%LOCALAPPDATA%\larp\data\7952987A\saves\`), then **close the game completely**.
+2. **Back up** your existing saves somewhere safe first.
+3. Press **`Win + R`**, type `%LOCALAPPDATA%\larp\data\7952987A\saves`, and press **Enter**.
+4. **Copy your existing save files/subfolders** into that folder (uses the exact same save format as Tequila / VODKA / Prosecco Native).
+5. Launch Faye again — your saves will load automatically.
+
+**Other important folders:**
+- **In-game settings:** `%LOCALAPPDATA%\larp\data\7952987A\settings.ini`
+- **Shader & pipeline caches:** `%LOCALAPPDATA%\larp\cache\` and `%LOCALAPPDATA%\larp\dxcache\`
+- **Faye session logs:** `%LOCALAPPDATA%\faye\logs\` (or click **`Open Logs`** in `Faye.cmd`)
 
 ### 4. Launch via CLI (`scripts\faye.ps1`)
 ```powershell
 # Inspect resolved defaults and caller overrides
 .\scripts\faye.ps1 config
 
-# First-run shader precompile
+# Optional one-time NVIDIA ReBAR driver profile (run in Administrator PowerShell)
+.\scripts\faye.ps1 nvprofile
+
+# First-run shader & pipeline precompile
 .\scripts\faye.ps1 precompile -GameDir "D:\Games\GameFolder"
 
 # Play with default 30 FPS lock, full Series S parity, Vanilla denoiser
@@ -117,13 +134,45 @@ Every Faye optimization can be disabled or tuned at runtime via environment vari
 
 ---
 
-## Troubleshooting & FAQ
+## FAQ & Common Issues
 
-- **16 GB RAM Out-of-Memory / Spill Failures:** Ensure Windows Virtual Memory (pagefile) is System-Managed or at least `32–64 GB` on an NVMe SSD. Faye's `FAYE_SPILL_RAM_FLOOR_MB=512` and `FAYE_RAM_TRIM=1` keep 16 GB systems stable, but a disabled or tiny pagefile will still cause OS allocation failures.
-- **Resizable BAR (ReBAR) OFF:** Faye's fast local `space` path and live GPU compaction require Resizable BAR enabled in BIOS + NVIDIA driver. Without ReBAR, the renderer falls back to staged CPU→GPU copies with higher overhead.
-- **DLSS Falling Back to TAAU:** Make sure `nvngx_dlss.dll` is placed in `dlss\nvngx_dlss.dll` next to `tequila.exe` (or set `$env:LARP_DLSS_PATH`).
-- **Toggling Optional Modes:** Try `-Fps 60` for unlocked frame rates, `-Denoiser reblur` for NRD v4.18.0 specular reflections, or `-TextureHeapMb 8` (`FAYE_TEXTURE_HEAP_MB=8`) for lower texture defragmentation traffic.
-- **In-Game HUD:** Press **F9** to cycle the Faye performance overlay (Full mode includes the compact `FAYE 6GB   Evict · Compact · SG` telemetry line) and **F10** for the in-game settings menu.
+**Do I need to add `tequila.exe` to Windows Graphics "High Performance" settings?**
+No. Faye's startup preflight automatically detects and locks onto your discrete NVIDIA RTX GPU by adapter LUID — even on Optimus/dual-GPU laptops.
+
+**Do I need NVIDIA Profile Inspector or manual NVIDIA Control Panel tweaks?**
+No. Faye automatically applies DLSS Preset `K`, NVIDIA Reflex Boost, and a `2048 MiB` driver shader cache at launch. The only optional 1-time driver tweak is running `.\scripts\faye.ps1 nvprofile` **once as Administrator**, which writes NVIDIA's per-app ReBAR profile flags for `tequila.exe` automatically. (If you skip it, the game still runs fine — you'll just see a harmless `administrator required: -137` warning in the log.)
+
+**`Faye.cmd` flashes and closes, or Windows SmartScreen blocks it.**
+- Make sure you **extracted the entire `.zip`** first (do not double-click `Faye.cmd` inside Windows' zip preview).
+- Extract to a short writable path like `C:\Games\Faye` (not `C:\Program Files` or a OneDrive-synced folder).
+- If SmartScreen warns *"Windows protected your PC"*, click **More info → Run anyway**.
+
+**Precompile Shaders is taking a long time — is it frozen?**
+No. On a brand-new install, building `native\render.pack` and compiling all graphics & compute pipelines typically takes **5–15 minutes once** depending on your CPU. Let it finish completely — if you close it early or skip straight to Play, the game will compile missing pipelines live during gameplay and stutter heavily. Subsequent launches start in seconds.
+
+**How do I check if Resizable BAR (ReBAR) is enabled?**
+Open **NVIDIA Control Panel → Help → System Information** and look for **Resizable BAR: Yes**. Faye works with ReBAR off (falling back to staged CPU→GPU uploads), but performs best with ReBAR + Above 4G Decoding enabled in BIOS.
+
+**My game crashes or stutters badly on 16 GB RAM.**
+Check **Windows Settings → System → About → Advanced system settings → Performance → Virtual Memory** and make sure the pagefile is **System Managed** (or at least `32–64 GB` on an NVMe SSD). Disabling or shrinking the pagefile on 16 GB RAM breaks `space` L0 spill headroom (`FAYE_SPILL_RAM_FLOOR_MB=512`). Also close heavy background browsers/apps before playing.
+
+**The image looks blurry / DLSS isn't turning on.**
+That means `dlss\nvngx_dlss.dll` is missing (falling back to engine TAAU) or your NVIDIA driver is older than `576.00`. Update your GPU driver, then open `Faye.cmd` → **Runtimes** → click **`Download Required Runtimes`**, and verify **Health Check** shows `NVIDIA DLSS: PASS`.
+
+**I copied my saves before launching and the folder didn't exist / saves didn't show up.**
+Always run the game **once first** so it initializes `%LOCALAPPDATA%\larp\data\7952987A\saves\`, close the game, and then copy your saves into that folder (making sure you don't accidentally nest `saves\saves\`).
+
+**I changed a bunch of settings and want to go back to Faye defaults.**
+- **In the launcher (`Faye.cmd`):** Click **`Reset Defaults`** (resets launcher overrides and optionally backs up + resets in-game `settings.ini` while keeping your Game Folder).
+- **In-game (`F10`):** Press **`Space`** (or gamepad **`X`**) to reset one highlighted row, **`F`** (or gamepad **`Y`**) to reset all settings, or select **`Native → Reset to Faye Defaults`**. Only your own modifications are highlighted in purple; everything else is Faye's built-in Xbox Series S 1:1 default.
+
+**Do I need `Prosecco-Reblur.dll`?**
+No — it is 100% optional. Faye defaults to **Vanilla** (`-Denoiser vanilla`), which is faster (`+2.8–3.2 FPS`) and needs no extra DLL. Only grab `Prosecco-Reblur.dll` if you want to test NRD v4.18.0 specular denoising (`-Denoiser reblur`).
+
+**What are the in-game hotkeys, and how do I report a bug?**
+- **`F9`**: Cycles the Faye performance overlay (`Full` mode shows `FAYE 6GB   Evict · Compact · SG` live VRAM telemetry).
+- **`F10`**: Opens the in-game graphics & Native settings menu.
+- **Bug reports:** Open `Faye.cmd` → **Health Check** → click **`Copy Sanitized Report`** (automatically redacts your Windows username), and attach your latest log from **`Open Logs`** (`%LOCALAPPDATA%\faye\logs\`).
 
 ---
 

@@ -26,7 +26,7 @@ Copy built binaries, launcher (`Faye.cmd`, `scripts\faye*.ps1`), docs (`README.m
 `D3D12Core.dll`, and any available DLSS/REBLUR DLLs into `<repo>\dist\faye` (preserving existing `render.pack`).
 .PARAMETER Package
 Create a clean, redistributable `dist\faye-v<Version>-win64.zip` and `dist\SHA256SUMS.txt` containing ONLY
-the 9 redistributable Faye files (excluding proprietary DLLs, shader packs, and local user configs).
+the 10 redistributable Faye files (excluding proprietary DLLs, shader packs, and local user configs).
 .PARAMETER Version
 Release version tag used for `-Package` archive naming (defaults to `0.1.0`).
 .EXAMPLE
@@ -411,6 +411,7 @@ if ($Stage) {
         @((Join-Path $RepoRoot 'scripts\faye.ps1'), (Join-Path $stageScripts 'faye.ps1')),
         @((Join-Path $RepoRoot 'scripts\faye-launcher.ps1'), (Join-Path $stageScripts 'faye-launcher.ps1')),
         @((Join-Path $RepoRoot 'README.md'), (Join-Path $stageDir 'README.md')),
+        @((Join-Path $RepoRoot 'README.txt'), (Join-Path $stageDir 'README.txt')),
         @((Join-Path $RepoRoot 'LICENSE'), (Join-Path $stageDir 'LICENSE')),
         @((Join-Path $RepoRoot 'ATTRIBUTION.md'), (Join-Path $stageDir 'ATTRIBUTION.md'))
     )) {
@@ -477,6 +478,7 @@ if ($Package) {
         @{ Rel = 'scripts\faye.ps1';          Src = (& $resolveFirst @((Join-Path $RepoRoot 'scripts\faye.ps1'), (Join-Path $stageDir 'scripts\faye.ps1')) 'scripts\faye.ps1') }
         @{ Rel = 'scripts\faye-launcher.ps1'; Src = (& $resolveFirst @((Join-Path $RepoRoot 'scripts\faye-launcher.ps1'), (Join-Path $stageDir 'scripts\faye-launcher.ps1')) 'scripts\faye-launcher.ps1') }
         @{ Rel = 'README.md';                 Src = (& $resolveFirst @((Join-Path $RepoRoot 'README.md'), (Join-Path $stageDir 'README.md')) 'README.md') }
+        @{ Rel = 'README.txt';                Src = (& $resolveFirst @((Join-Path $RepoRoot 'README.txt'), (Join-Path $stageDir 'README.txt')) 'README.txt') }
         @{ Rel = 'LICENSE';                   Src = (& $resolveFirst @((Join-Path $RepoRoot 'LICENSE'), (Join-Path $stageDir 'LICENSE')) 'LICENSE') }
         @{ Rel = 'ATTRIBUTION.md';            Src = (& $resolveFirst @((Join-Path $RepoRoot 'ATTRIBUTION.md'), (Join-Path $stageDir 'ATTRIBUTION.md')) 'ATTRIBUTION.md') }
     )
