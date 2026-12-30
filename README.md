@@ -1,6 +1,6 @@
-# Faye `v0.1.0` — GTA VI PC Native (6 GB RTX 20/30 Edition)
+# Faye `v0.1.0` — Windows D3D12 Compatibility Layer (6 GB RTX 20/30 Edition)
 
-**Faye** is a lightweight, zero-bloat GTA VI PC Native port built on **Tequila `v0.8.2`**, engineered specifically for **6 GB VRAM NVIDIA RTX 20/30-series GPUs** and **16 GB RAM** Windows PCs running `1920×1080` SDR at **full uncut Xbox Series S visual parity** (720p→1080p DLSS Quality Preset K, Full Texture Detail, 16× AF, 100% Draw/Crowd/Traffic, Hardware RT ON, Medium Shadows & GI).
+**Faye** is a lightweight, zero-bloat Windows D3D12 Compatibility Layer built on **Tequila `v0.8.2`**, engineered specifically for **6 GB VRAM NVIDIA RTX 20/30-series GPUs** and **16 GB RAM** Windows PCs running `1920×1080` SDR at **full uncut Xbox Series S visual parity** (720p→1080p DLSS Quality Preset K, Full Texture Detail, 16× AF, 100% Draw/Crowd/Traffic, Hardware RT ON, Medium Shadows & GI).
 
 - **Zero launcher bloat:** No Tauri, Node.js, pnpm, or WebView2 runtime — ships a plain native Windows WPF launcher (`Faye.cmd`, `< 15 MB` RAM) and a portable PowerShell CLI (`scripts\faye.ps1`).
 - **6 GB VRAM survival without downgrading visuals:** 5-tier WDDM residency priorities, closed-loop `SpillGuard`, `IDXGIAdapter3::SetVideoMemoryReservation`, cold & boot-orphan RT/DS demotion, GPU COPY-queue live `space` compaction with `O(1)` fullest-heap-first local packing, and an automatic `space` local cap (`1,536 MiB` Vanilla / `1,408 MiB` REBLUR on `≤ 6.25 GiB` GPUs).
@@ -20,9 +20,9 @@ Faye `v0.1.0` was developed and benchmarked exclusively on:
 
 ---
 
-## Verified Vice City Benchmarks (Proof of Work)
+## Verified Benchmarks (Proof of Work)
 
-All runs below were captured on the exact same machine and Vice City route (safe house → stash house → driving → gunfights → explosions → indoors; `0` crashes across all sessions). Full raw metrics and session logs are archived in [PROGRESS.md](PROGRESS.md).
+All runs below were captured on the exact same machine and dense urban test route (indoor start → open-world driving → combat → explosions → indoors; `0` crashes across all sessions). Full raw metrics and session logs are archived in [PROGRESS.md](PROGRESS.md).
 
 | Build & Configuration | Visual Settings | Avg / Median FPS (by Scene Load) | Pacing (p99 / Longs per 10kf) | Peak / Avg VRAM | WDDM Eviction |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -61,10 +61,10 @@ At **higher (uncut) visual parity**, Faye `v0.1.0` (Session #5) beat Tuned Tequi
 .\scripts\faye.ps1 config
 
 # First-run shader precompile
-.\scripts\faye.ps1 precompile -GameDir "D:\Games\GTA6"
+.\scripts\faye.ps1 precompile -GameDir "D:\Games\GameFolder"
 
 # Play with default 30 FPS lock, full Series S parity, Vanilla denoiser
-.\scripts\faye.ps1 play -GameDir "D:\Games\GTA6"
+.\scripts\faye.ps1 play -GameDir "D:\Games\GameFolder"
 
 # Play with optional BEER + REBLUR (NRD v4.18.0) or 60 FPS cap
 .\scripts\faye.ps1 play -Denoiser reblur

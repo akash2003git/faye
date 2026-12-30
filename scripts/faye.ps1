@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Faye v0.1.0 CLI runner for GTA VI PC Native (6 GB VRAM RTX 20/30-series & 16 GB RAM Edition).
+Faye v0.1.0 CLI runner for Windows D3D12 Native compatibility layer (6 GB VRAM RTX 20/30-series & 16 GB RAM Edition).
 .DESCRIPTION
 Applies the verified 6 GB VRAM + 16 GB RAM environment defaults (loading saved defaults from `faye.ini`
 when present, while preserving caller-set process environment overrides and explicit CLI flags) and
@@ -33,7 +33,7 @@ Print the resolved environment and command without executing `tequila.exe`.
 .EXAMPLE
 .\scripts\faye.ps1 config
 .EXAMPLE
-.\scripts\faye.ps1 precompile -GameDir "D:\Games\GTA6"
+.\scripts\faye.ps1 precompile -GameDir "D:\Games\GameFolder"
 .EXAMPLE
 .\scripts\faye.ps1 play -Profile series-s -Denoiser vanilla -Fps 30
 .EXAMPLE

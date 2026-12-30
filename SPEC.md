@@ -8,7 +8,7 @@
 
 ## 1. Mission & Target Hardware
 
-Faye is a single-machine, zero-bloat GTA VI PC Native port engineered exclusively for one hardware profile:
+Faye is a single-machine, zero-bloat Windows D3D12 native compatibility layer engineered exclusively for one hardware profile:
 
 | Component | Exact Specification |
 | :--- | :--- |
@@ -37,7 +37,7 @@ Every optimization merged into Faye MUST preserve these defaults (**zero visual 
 ### Forbidden Traps (Do NOT Introduce or Enable by Default)
 - **NEVER** lower `directional_shadow_quality`, `local_shadow_quality`, or `shadow_soft_shadows` below Series S defaults (causes building shadow flickering).
 - **NEVER** lower `global_illumination_quality` or `lighting_quality` below Series S `medium` (causes surface-wide GI flickering everywhere except roads).
-- **NEVER** set `mipBias = "off"` (returns `+0.000` and strips RAGE's `-1.585` TAAU mip bias, turning textures blurry).
+- **NEVER** set `mipBias = "off"` (returns `+0.000` and strips the built-in engine's `-1.585` TAAU mip bias, turning textures blurry).
 - **NEVER** enable `vrs_enabled = on` (destabilizes shadow edges and reflections).
 - **NEVER** enable `long_noise` (64-frame blue-noise cycle) when DLSS Ray Reconstruction is OFF (breaks the engine's 8-frame denoiser).
 - **NEVER** enable dynamic crowd/traffic/LOD throttling (e.g., AMER's `sceneguard.rs`).

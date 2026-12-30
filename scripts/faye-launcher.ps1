@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Faye v0.1.0 — Plain, ultra-light native Windows WPF launcher for GTA VI PC Native.
+Faye v0.1.0 — Plain, ultra-light native Windows WPF launcher for Windows D3D12 Native compatibility layer.
 .DESCRIPTION
 Zero-bloat native WPF launcher (<15 MB RAM while open) for Faye v0.1.0.
 Organizes Launch & Settings, official SHA-256-verified Runtime downloads, and a 9-point
@@ -427,7 +427,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Faye v0.1.0 — GTA VI PC Native"
+        Title="Faye v0.1.0 — Windows D3D12 Native"
         Width="740" Height="630" MinWidth="700" MinHeight="580"
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanMinimize"
@@ -532,7 +532,7 @@ $xaml = @'
                     <TextBlock Text="FAYE" FontSize="21" FontWeight="Bold" Foreground="#F4F4F6"/>
                     <TextBlock Text="v0.1.0" FontSize="12.5" FontWeight="SemiBold" Foreground="#A855F7" Margin="8,5,0,0"/>
                 </StackPanel>
-                <TextBlock Text="GTA VI PC Native — 6 GB RTX 20/30 Edition" FontSize="11.5" Foreground="#A6ADBE"/>
+                <TextBlock Text="Windows D3D12 Native — 6 GB RTX 20/30 Edition" FontSize="11.5" Foreground="#A6ADBE"/>
             </StackPanel>
             <TextBlock Grid.Column="1" x:Name="TxtHardware" Text="Detecting hardware..." FontSize="11.5" Foreground="#A6ADBE" VerticalAlignment="Center"/>
         </Grid>
