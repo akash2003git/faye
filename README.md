@@ -127,7 +127,7 @@ Every Faye optimization can be disabled or tuned at runtime via environment vari
 | Steady Areas & RAM DXCache Trim | `FAYE_STEADY_AREAS` / `FAYE_RAM_TRIM` | `1` / `1` | `0` / `0` |
 | `space` Spill RAM Floor (MiB) | `FAYE_SPILL_RAM_FLOOR_MB` | `512` | `2048` (upstream) |
 | GPU COPY-Queue Live `space` Compaction | `FAYE_SPACE_COMPACT` | `1` | `0` |
-| Local `space` Dealt Heap Soft Cap (MiB) | `FAYE_SPACE_LOCAL_CAP_MB` | `auto` (`1504`/`1408` on `≤6.25G`, `0` on `8G+`) | `0` (uncapped) |
+| Local `space` Dealt Heap Soft Cap (MiB) | `FAYE_SPACE_LOCAL_CAP_MB` | `auto` (`1376`/`1312` on `≤6.25G`, `0` on `8G+`) | `0` (uncapped) |
 | Physical `LocalRoom` Headroom Margin (MiB) | `FAYE_SPACE_SPILL_PHYS_MARGIN_MB` | `384` | `0` (legacy DXGI) |
 | Texture Heap Size (MiB) | `FAYE_TEXTURE_HEAP_MB` | `auto` (`16`) | `8`, `16`, or `32` |
 | PSO Cache Floor | `FAYE_PSO_FLOOR` | `5120` | `0` |

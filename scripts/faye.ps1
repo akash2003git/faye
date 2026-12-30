@@ -202,7 +202,7 @@ if ($TextureHeapMb -ne 'auto') {
     $fayeEnv['FAYE_TEXTURE_HEAP_MB'] = $TextureHeapMb
 }
 
-# Leave FAYE_SPACE_LOCAL_CAP_MB unset (auto) by default so space.rs enforces 1504/1408 MiB on <=6.25 GiB GPUs
+# Leave FAYE_SPACE_LOCAL_CAP_MB unset (auto) by default so space.rs enforces 1376/1312 MiB on <=6.25 GiB GPUs
 # and 0 (uncapped) on 8+ GiB GPUs; honor caller overrides when explicitly set.
 $callerLocalCap = [Environment]::GetEnvironmentVariable('FAYE_SPACE_LOCAL_CAP_MB', 'Process')
 if (-not [string]::IsNullOrEmpty($callerLocalCap)) {
@@ -324,7 +324,7 @@ switch ($Command) {
             Write-Host ("    {0,-32} = {1}{2}" -f $k, $fayeEnv[$k], $tag)
         }
         if (-not $fayeEnv.Contains('FAYE_SPACE_LOCAL_CAP_MB')) {
-            Write-Host ("    {0,-32} = auto (1504/1408 on <=6.25 GiB, 0 on 8+ GiB)" -f 'FAYE_SPACE_LOCAL_CAP_MB')
+            Write-Host ("    {0,-32} = auto (1376/1312 on <=6.25 GiB, 0 on 8+ GiB)" -f 'FAYE_SPACE_LOCAL_CAP_MB')
         }
         if ($cliExe -and -not $DryRun) {
             Write-Host "`n  Runtime Config Check:" -ForegroundColor Cyan

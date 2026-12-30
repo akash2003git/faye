@@ -133,14 +133,14 @@ fn capacity() -> u64 {
 }
 
 /// Soft cap on individually dealt local VRAM heaps (`b.local`) under `Pressure::Small` (`FAYE_SPACE_LOCAL_CAP_MB`).
-/// On `<= 6.25 GiB` physical VRAM cards, defaults to `1408 MiB` with BEER/REBLUR active or `1504 MiB` otherwise
-/// (`1536 - 32 MiB` offset for Wave 1's `32 MiB` RT `ib_cache`); `0` disables the cap (uncapped).
+/// On `<= 6.25 GiB` physical VRAM cards, defaults to `1312 MiB` with BEER/REBLUR active or `1376 MiB` otherwise
+/// (Session #8 6 GB A/B verified); `0` disables the cap (uncapped).
 fn local_cap_bytes(value: Option<&str>, physical: u64, reblur: bool) -> u64 {
     if let Some(mb) = value.and_then(|v| v.trim().parse::<u64>().ok()) {
         return mb.saturating_mul(1 << 20);
     }
     if physical != 0 && physical <= (6400 << 20) {
-        if reblur { 1408 << 20 } else { 1504 << 20 }
+        if reblur { 1312 << 20 } else { 1376 << 20 }
     } else {
         0
     }
@@ -4935,22 +4935,22 @@ mod tests {
     #[test]
     fn placement_honors_local_cap_and_compact_kill_switches() {
         let phys_6gb = 5_994 * MIB;
-        // Defaults on 6 GB card: 1504 MiB vanilla (-32 MiB offset for ib_cache), 1408 MiB REBLUR; >6.25 GiB card uncapped (0).
-        assert_eq!(local_cap_bytes(None, phys_6gb, false), 1504 * MIB);
-        assert_eq!(local_cap_bytes(None, phys_6gb, true), 1408 * MIB);
+        // Defaults on 6 GB card: 1376 MiB vanilla, 1312 MiB REBLUR (Session #8 A/B verified); >6.25 GiB card uncapped (0).
+        assert_eq!(local_cap_bytes(None, phys_6gb, false), 1376 * MIB);
+        assert_eq!(local_cap_bytes(None, phys_6gb, true), 1312 * MIB);
         assert_eq!(local_cap_bytes(None, 8_192 * MIB, false), 0);
         // Explicit override & kill-switch (=0).
         assert_eq!(local_cap_bytes(Some("1664"), phys_6gb, true), 1664 * MIB);
         assert_eq!(local_cap_bytes(Some("0"), phys_6gb, true), 0);
 
-        let p_vanilla = Placement { spill: true, rr_reserve: true, rr_local: 1408 * MIB, local_cap: 1504 * MIB, guard_ahead: true };
-        assert!(!p_vanilla.beside(Pressure::Small, phys_6gb, 1503 * MIB, false));
-        assert!(p_vanilla.beside(Pressure::Small, phys_6gb, 1504 * MIB, false));
+        let p_vanilla = Placement { spill: true, rr_reserve: true, rr_local: 1408 * MIB, local_cap: 1376 * MIB, guard_ahead: true };
+        assert!(!p_vanilla.beside(Pressure::Small, phys_6gb, 1375 * MIB, false));
+        assert!(p_vanilla.beside(Pressure::Small, phys_6gb, 1376 * MIB, false));
         assert!(!p_vanilla.beside(Pressure::Normal, phys_6gb, 2000 * MIB, false));
 
-        let p_reblur = Placement { local_cap: 1408 * MIB, ..p_vanilla };
-        assert!(!p_reblur.beside(Pressure::Small, phys_6gb, 1407 * MIB, false));
-        assert!(p_reblur.beside(Pressure::Small, phys_6gb, 1408 * MIB, false));
+        let p_reblur = Placement { local_cap: 1312 * MIB, ..p_vanilla };
+        assert!(!p_reblur.beside(Pressure::Small, phys_6gb, 1311 * MIB, false));
+        assert!(p_reblur.beside(Pressure::Small, phys_6gb, 1312 * MIB, false));
 
         let p_uncapped = Placement { local_cap: 0, ..p_vanilla };
         assert!(!p_uncapped.beside(Pressure::Small, phys_6gb, 2400 * MIB, false));
