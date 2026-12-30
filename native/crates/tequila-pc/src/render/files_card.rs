@@ -180,7 +180,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// What nobody has of a heap, in stretches that do not touch.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Stretches {
     free: BTreeMap<u64, u64>,
     longest: u64,
@@ -250,6 +250,24 @@ const SEVERE_HOLES: u64 = 256 << 20;
 
 fn severe_holes(all: u64, free: u64) -> bool {
     free >= SEVERE_HOLES && free.saturating_mul(3) >= all
+}
+
+/// The heaps of one kind on the card: their bytes, how many of them nobody has, how many heaps are to become empty, and the bytes of an ordinary one.
+#[derive(Clone, Copy)]
+struct Holes {
+    all: u64,
+    free: u64,
+    closing: usize,
+    heap: u64,
+}
+
+impl Holes {
+    /// Whether one more heap is to become empty. `defer`: textures stream in just now. `calm`: such a heap was made again right after it had gone.
+    fn may_move(self, defer: bool, short: bool, compact: bool, calm: bool) -> bool {
+        (!defer || severe_holes(self.all, self.free))
+            && self.closing < if short && !calm { 3 } else { 1 }
+            && fragmented(self.all, self.free, self.heap, short, compact && !calm)
+    }
 }
 
 fn fragmented(all: u64, free: u64, heap: u64, short: bool, compact: bool) -> bool {
@@ -352,6 +370,55 @@ struct Heap {
     /// It is ordinary memory, which the card reads over the bus ([`limit`]).
     beside: bool,
     born: Instant,
+}
+
+// Keep a pressure-time placement preview bounded. The real moves still check the current holes.
+const PLAN_HEAPS: usize = 1024;
+const PLAN_HOLES: usize = 1024;
+const PLAN_PLACES: usize = 128;
+const PLAN_SOURCES: usize = 4;
+
+struct CompactSource {
+    index: usize,
+    born: Instant,
+    used: u64,
+    places: Option<Vec<(u64, u64)>>,
+}
+
+impl Heap {
+    /// Occupied spans end where the next occupied or free span starts. Their sizes already include D3D12 alignment.
+    fn places(&self) -> Vec<(u64, u64)> {
+        self.of.keys().copied().map(|at| {
+            let next = self.of.range((std::ops::Bound::Excluded(at), std::ops::Bound::Unbounded)).next().map(|(&n, _)| n);
+            let free = self.stretches.free.range(at..).next().map(|(&n, _)| n);
+            let end = next.into_iter().chain(free).min().unwrap_or(self.bytes);
+            (at, end - at)
+        }).collect()
+    }
+
+    /// Whether an empty heap goes now. On a full card one nominal empty heap stays briefly for the next texture
+    /// (unless urgent pressure or an explicit closing/beside heap), avoiding churn of Windows moving something out.
+    fn goes(&mut self, short: bool, keep: Duration, spare: &mut bool) -> bool {
+        let Some(empty) = self.empty else { return false };
+        if empty.elapsed() >= keep {
+            return true;
+        }
+        if !short {
+            return self.closing.is_some();
+        }
+        if self.beside || !std::mem::take(spare) {
+            return true;
+        }
+        self.closing = None;
+        false
+    }
+}
+
+/// Rehearse the same first-heap, shortest-stretch placement as Card::take for an OnlyFree move.
+fn packs(holes: &[Option<Stretches>], source: usize, places: &[(u64, u64)]) -> bool {
+    let mut holes = holes.to_vec();
+    holes[source] = None;
+    places.iter().all(|&(_, bytes)| holes.iter_mut().flatten().any(|h| h.take(bytes).is_some()))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -864,6 +931,7 @@ impl Card {
                     if let Some(h) = h
                         && h.beside == beside
                         && h.closing.is_none()
+                        && (h.used > 0 || (!only_free && since.is_none()))
                         && since.is_none_or(|s| h.born >= s)
                         && let Some(at) = h.stretches.take(bytes)
                     {
@@ -1019,9 +1087,10 @@ impl Card {
         let since = self.moving();
         let (mut moves, mut priority, mut busy) = (Vec::new(), Vec::new(), false);
         let paced = self.options.pace && !self.urgent();
-        let mut books = lock(&self.heaps);
-        let calm = [0, 1].map(|kind| paced && books.calm(kind, Instant::now()));
-        for (kind, heaps) in books.all.iter_mut().enumerate() {
+        for kind in 0..HEAP.len() {
+            let mut held = lock(&self.heaps);
+            let calm = paced && held.calm(kind, Instant::now());
+            let heaps = &mut held.all[kind];
             let (mut all, mut free, mut closing) = (0, 0, 0);
             for h in heaps.iter_mut().flatten() {
                 if h.closing.is_some_and(|c| c.elapsed() >= STUBBORN) {
@@ -1029,7 +1098,7 @@ impl Card {
                     self.counts.stubborn.fetch_add(1, Relaxed);
                 }
                 closing += usize::from(h.closing.is_some());
-                if !h.beside {
+                if !h.beside && h.used > 0 {
                     all += h.bytes;
                     if !compact || h.closing.is_none() {
                         free += h.bytes - h.used;
@@ -1058,18 +1127,75 @@ impl Card {
                 queue.extend(h.of.values().map(|t| (t.clone(), Move::Turn)));
                 continue;
             }
-            if (defer && !severe_holes(all, free)) || closing >= if short && !calm[kind] { 3 } else { 1 } || !fragmented(all, free, HEAP[kind], short, compact && !calm[kind]) {
+            if !(Holes { all, free, closing, heap: HEAP[kind] }).may_move(defer, short, compact, calm) {
                 continue;
             }
             // (Some is lost where the others have it in short stretches.)
             let fits = |h: &Heap| h.used <= h.bytes / 4 * 3 && h.used + h.used / 4 <= free - (h.bytes - h.used);
-            if let Some(h) = heaps.iter_mut().flatten().filter(|h| !h.beside && rested(h) && fits(h)).min_by_key(|h| h.used) {
-                h.closing = Some(Instant::now());
-                let kind = if compact { Move::OnlyFree } else { Move::Fragment };
-                moves.extend(h.of.values().map(|t| (t.clone(), kind)));
+            if !compact {
+                if let Some(h) = heaps.iter_mut().flatten().filter(|h| !h.beside && rested(h) && fits(h)).min_by_key(|h| h.used) {
+                    h.closing = Some(Instant::now());
+                    moves.extend(h.of.values().map(|t| (t.clone(), Move::Fragment)));
+                }
+                continue;
             }
+
+            let available = |h: &Heap| !h.beside && h.closing.is_none();
+            let hole_count: usize = heaps.iter().flatten().filter(|h| available(h)).map(|h| h.stretches.free.len()).sum();
+            // Even vacant historical heap slots count toward the snapshot limit.
+            // Large plans retain the old policy; a preview is an optimization, not a new allocation restriction.
+            if heaps.len() > PLAN_HEAPS || hole_count > PLAN_HOLES {
+                if let Some(h) = heaps.iter_mut().flatten().filter(|h| !h.beside && rested(h) && fits(h)).min_by_key(|h| h.used) {
+                    h.closing = Some(Instant::now());
+                    moves.extend(h.of.values().map(|t| (t.clone(), Move::OnlyFree)));
+                }
+                continue;
+            }
+            let mut order: Vec<_> = heaps.iter().enumerate()
+                .filter_map(|(n, h)| h.as_ref().filter(|h| !h.beside && rested(h) && fits(h)).map(|h| (h.used, n)))
+                .collect();
+            order.sort_unstable();
+            if order.is_empty() {
+                continue;
+            }
+            let holes: Vec<_> = heaps.iter().map(|h| h.as_ref().filter(|h| available(h)).map(|h| h.stretches.clone())).collect();
+            // The first untested source remains an option if the bounded previews cannot find a fit.
+            let sources: Vec<_> = order.into_iter().take(PLAN_SOURCES + 1).enumerate().map(|(i, (used, index))| {
+                let h = heaps[index].as_ref().expect("the candidate heap");
+                let places = (i < PLAN_SOURCES && h.of.len() <= PLAN_PLACES).then(|| h.places());
+                CompactSource { index, born: h.born, used, places }
+            }).collect();
+
+            // Neither creating textures nor returning their places has to wait for this preview.
+            drop(held);
+            let Some(source) = sources.into_iter().find(|s| {
+                s.places.as_ref().is_none_or(|p| packs(&holes, s.index, p))
+            }) else { continue };
+            if self.moving().is_some() {
+                continue;
+            }
+            let mut held = lock(&self.heaps);
+            // (Asked again: a heap may have been made meanwhile, just after one was given back.)
+            let calm = paced && held.calm(kind, Instant::now());
+            let heaps = &mut held.all[kind];
+            let closing = heaps.iter().flatten().filter(|h| h.closing.is_some()).count();
+            let (all, free) = heaps.iter().flatten().filter(|h| !h.beside && h.used > 0).fold((0u64, 0u64), |(all, free), h| {
+                (all + h.bytes, free + if h.closing.is_none() { h.bytes - h.used } else { 0 })
+            });
+            if !(Holes { all, free, closing, heap: HEAP[kind] }).may_move(defer, short, compact, calm) {
+                continue;
+            }
+            let Some(Some(h)) = heaps.get_mut(source.index) else { continue };
+            if h.beside || !rested(h) || h.born != source.born || h.used != source.used
+                || h.used > h.bytes / 4 * 3 || h.used + h.used / 4 > free.saturating_sub(h.bytes - h.used)
+                || source.places.is_some_and(|p| h.of.len() > PLAN_PLACES || h.places() != p)
+            {
+                continue;
+            }
+            // New allocations may have consumed a hole. Worker::moves will still reopen the heap on a miss.
+            h.closing = Some(Instant::now());
+            moves.extend(h.of.values().map(|t| (t.clone(), Move::OnlyFree)));
         }
-        drop(books);
         let mut queued = lock(&self.moves);
         // Even turns queued just before a burst must run ahead of paused fragmentation.
         for item in priority.into_iter().rev() {
@@ -2187,23 +2313,40 @@ impl Worker {
         let short = card.short.load(Relaxed);
         let headroom = if super::dlss_inputs::vram_trim() { card.headroom.load(Relaxed) } else { 0 };
         let keep = heap_retention(limit::pressure(), headroom, limit::trims().heaps);
+        let moving = card.moving().is_some();
         // (When memory is short they go here and not on the reaper's thread. The rest goes in the next turn, or is used again before.)
         let mut most = if card.options.pace && short && !card.urgent() { GONE_AT_ONCE } else { u64::MAX };
+        let over_budget = card::over_budget_bytes() > 0;
+        let adaptive = adaptive_pace_on();
+        let override_bytes = texture_heap_override_bytes();
         let mut heaps = lock(&card.heaps);
         let Heaps { all, compacted, .. } = &mut *heaps;
-        for (kind, h) in all.iter_mut().enumerate().flat_map(|(kind, all)| all.iter_mut().map(move |h| (kind, h))) {
-            if most == 0 {
-                break;
-            }
-            if let Some(h) = h.take_if(|h| h.empty.is_some_and(|e| short || h.closing.is_some() || e.elapsed() >= keep)) {
-                if h.closing.is_some() {
-                    card.counts.emptied.fetch_add(1, Relaxed);
-                    if !h.beside && h.bytes == HEAP[kind] {
-                        compacted[kind] = Some(Instant::now());
-                    }
+        for (kind, list) in all.iter_mut().enumerate() {
+            let mut spare = !moving && !card.urgent() && card.options.pace;
+            let nominal = heap_cap_for(kind, over_budget, adaptive, override_bytes);
+            for h in list {
+                if most == 0 {
+                    break;
                 }
-                most = most.saturating_sub(h.bytes);
-                gone.push(h);
+                let Some(is) = h else { continue };
+                if is.empty.is_none() {
+                    continue;
+                }
+                let closed = is.closing.is_some();
+                let mut one = spare && is.bytes == nominal;
+                let had = one;
+                if is.goes(short, keep, &mut one) {
+                    if closed {
+                        card.counts.emptied.fetch_add(1, Relaxed);
+                        if !is.beside && is.bytes == nominal {
+                            compacted[kind] = Some(Instant::now());
+                        }
+                    }
+                    most = most.saturating_sub(is.bytes);
+                    gone.extend(h.take());
+                } else if had && !one {
+                    spare = false;
+                }
             }
         }
         drop(heaps);
@@ -2608,6 +2751,15 @@ mod tests {
             Worker::release_empty(&card);
             assert_eq!(card.memory().0, after * HEAP[1]);
             Worker::release_empty(&card);
+            if after == 1 {
+                // One spare empty heap stays briefly until its retention elapses.
+                assert_eq!(card.memory().0, HEAP[1]);
+                let old = Instant::now() - Duration::from_secs(60);
+                for h in lock(&card.heaps).all[1].iter_mut().flatten() {
+                    h.empty = Some(old);
+                }
+                Worker::release_empty(&card);
+            }
             assert_eq!(card.memory().0, 0);
         }
     }
@@ -2699,18 +2851,82 @@ mod tests {
     }
 
     #[test]
-    fn an_impossible_move_reopens_the_source_for_streaming() {
+    fn compaction_preview_uses_real_holes_and_excludes_the_source() {
+        let hole = |bytes| Some(Stretches::of(bytes));
+        // The source owns 12 bytes. Its own empty space cannot count as a destination.
+        let holes = [hole(32), hole(8), hole(4)];
+        assert!(!packs(&holes, 0, &[(0, 6), (6, 6)]));
+        assert!(packs(&[hole(32), hole(6), hole(6)], 0, &[(0, 6), (6, 6)]));
+        assert!(!packs(&[hole(32), None, hole(4)], 0, &[(0, 8)]));
+        // take() chooses the first eligible heap and then the shortest of its holes.
+        let mut first = Stretches::of(12);
+        let _ = first.take(4);
+        let _ = first.take(2);
+        first.give(0, 4);
+        assert!(packs(&[hole(32), Some(first)], 0, &[(0, 4), (4, 6)]));
+    }
+
+    #[test]
+    fn an_impossible_compaction_is_not_queued() {
+        let Some(gpu) = Gpu::get() else { return };
+        let card = Card::new(&gpu.device).unwrap();
+        let reserve = || card.take(1, HEAP[1] / 8, &Weak::new(), false, None).unwrap().unwrap().1;
+        let places = [(); 32].map(|_| reserve());
+        let (_, source) = card.take(1, HEAP[1] / 4, &Weak::new(), false, None).unwrap().unwrap();
+        assert_eq!(source.heap, 4);
+        places.into_iter().step_by(8).for_each(|p| card.give(p));
+        card.choose(true, false);
+        assert!(lock(&card.moves).is_empty(), "there is no actual destination for the move");
+        assert!(lock(&card.heaps).all[1][source.heap].as_ref().unwrap().closing.is_none());
+        assert_eq!(card.memory().0, 5 * HEAP[1]);
+    }
+
+    #[test]
+    fn a_compaction_tries_another_source_when_the_emptiest_does_not_fit() {
+        let Some(gpu) = Gpu::get() else { return };
+        let card = Card::new(&gpu.device).unwrap();
+        let reserve = || card.take(1, HEAP[1] / 8, &Weak::new(), false, None).unwrap().unwrap().1;
+        let places = [(); 8].map(|_| reserve());
+        let (_, source) = card.take(1, HEAP[1] / 4, &Weak::new(), false, None).unwrap().unwrap();
+        places.into_iter().step_by(2).for_each(|p| card.give(p));
+        card.choose(true, false);
+        assert_eq!(lock(&card.moves).len(), 4);
+        let h = lock(&card.heaps);
+        assert!(h.all[1][source.heap].as_ref().unwrap().closing.is_none());
+        assert!(h.all[1][places[0].heap].as_ref().unwrap().closing.is_some());
+    }
+
+    #[test]
+    fn a_compaction_with_a_real_destination_is_queued() {
+        let Some(gpu) = Gpu::get() else { return };
+        let card = Card::new(&gpu.device).unwrap();
+        let reserve = || card.take(1, HEAP[1] / 8, &Weak::new(), false, None).unwrap().unwrap().1;
+        let places = [(); 8].map(|_| reserve());
+        let (_, source) = card.take(1, HEAP[1] / 4, &Weak::new(), false, None).unwrap().unwrap();
+        assert_ne!(source.heap, places[0].heap);
+        [0, 1, 4, 5].into_iter().for_each(|i| card.give(places[i]));
+        card.choose(true, false);
+        assert_eq!(lock(&card.moves).len(), 1);
+        assert!(lock(&card.heaps).all[1][source.heap].as_ref().unwrap().closing.is_some());
+        assert_eq!(card.memory().0, 2 * HEAP[1]);
+    }
+
+    #[test]
+    fn a_compaction_move_reopens_the_source_if_holes_are_lost() {
         let Some(gpu) = Gpu::get() else { return };
         let card = Card::new(&gpu.device).unwrap();
         let reserve = || card.take(1, HEAP[1] / 8, &Weak::new(), false, None).unwrap().unwrap().1;
         let places = [(); 8].map(|_| reserve());
         let key = described(3, 2048, 1024, 1, 1, 28);
         let tex = Tex::new(&card, &key, &tiles::layout(&key).unwrap(), 0);
-        let old = tex.there().unwrap();
-        // Four disjoint 4 MiB holes are ample in aggregate, but none holds an 8 MiB texture.
-        places.into_iter().step_by(2).for_each(|p| card.give(p));
+        let old = tex.there().unwrap_or_else(|| panic!("texture creation failed before compaction: {:?}", &*lock(&card.failures)));
+        [0, 1, 4, 5].into_iter().for_each(|i| card.give(places[i]));
         card.choose(true, false);
         assert_eq!(lock(&card.moves).len(), 1);
+        for _ in 0..2 {
+            let (_, p) = card.take(1, old.place.bytes, &Weak::new(), false, None).unwrap().unwrap();
+            assert_ne!(p.heap, old.place.heap);
+        }
         Worker::default().moves(&card);
         assert!(Arc::ptr_eq(&old, &tex.there().unwrap()));
         assert_eq!(card.counts.failed.load(Relaxed), 0);
